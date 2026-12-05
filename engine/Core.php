@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/Stateless.php';
+
 /**
  * Core Framework Dispatcher
  * 
@@ -132,6 +134,11 @@ class Core {
         $controller_class = ucfirst($module);
 
         require_once $controller_path;
+
+        if (!Stateless::is_stateless($controller_class, $method)) {
+            $this->start_session();
+        }
+
         $controller = new $controller_class($module);
         $controller->$method();
         die();
@@ -140,13 +147,17 @@ class Core {
     /**
      * Invoke the target controller method.
      * 
-     * Instantiates the controller class with the module name and executes the
+     * Validates method visibility and required parameters via reflection, starts
+     * a PHP session unless the controller class or method carries #[Stateless],
+     * instantiates the controller class with the module name, and executes the
      * requested method. If the method requires arguments that the framework
      * does not provide, a 403 response is returned matching block_url() behavior.
      * 
      * ARCHITECTURE:
      * Controllers extending Trongate receive the module name via constructor parameter.
      * They must call parent::__construct($module_name) to initialize framework features.
+     * Session startup happens before instantiation so controller constructors can
+     * still read $_SESSION on stateful routes.
      * 
      * V2 AND METHOD ARGUMENTS:
      * URL segments are no longer passed as method arguments, so a public method that
@@ -156,47 +167,64 @@ class Core {
      * 
      * PERFORMANCE:
      * Near-zero overhead - direct instantiation and method invocation, plus one
-     * required-parameter count on the ReflectionMethod that the visibility check has
-     * already built. No exception handling on the normal execution path.
+     * required-parameter count and attribute check on the ReflectionMethod that
+     * the visibility check has already built. No exception handling on the normal
+     * execution path.
      * 
      * @return void
      */
     private function invoke_controller_method(): void {
         $controller_class = $this->current_controller;
-        $controller_instance = new $controller_class($this->current_module);
 
-        if (method_exists($controller_instance, $this->current_method)) {
-            // Private and protected methods can never be invoked via the URL.
-            // Only public methods are reachable from the dispatcher — anything
-            // else is treated as a non-existent page (404), exactly like the
-            // underscore shortcut handled in serve_controller().
-            $method = new \ReflectionMethod($controller_instance, $this->current_method);
-            if (!$method->isPublic()) {
-                $this->draw_error_page();
-                return;
-            }
-
-            // A public method that requires arguments can never be reached from a URL,
-            // because the dispatcher supplies none. This is decided here, from the method
-            // signature, rather than by catching \ArgumentCountError around the call: a
-            // catch at this level also swallows the ArgumentCountError raised by the
-            // application's own code (a model method called with too few arguments is the
-            // usual case) and reports it as direct URL access, which sends developers
-            // looking in the wrong place.
-            if ($method->getNumberOfRequiredParameters() > 0) {
-                if (defined('ENV') && strtolower(ENV) === 'dev') {
-                    $num_required = $method->getNumberOfRequiredParameters();
-                    http_response_code(500);
-                    die('ArgumentCountError: ' . $this->current_module . '/' . $this->current_method . ' requires ' . $num_required . ' argument(s) and can never be reached by direct URL access. Use segment() to read values from the URL, or call this method from another controller.');
-                } else {
-                    http_response_code(403);
-                    die('403 Forbidden - Direct URL access not permitted');
-                }
-            }
-
-            $controller_instance->{$this->current_method}();
-        } else {
+        if (!method_exists($controller_class, $this->current_method)) {
             $this->draw_error_page();
+            return;
+        }
+
+        // Private and protected methods can never be invoked via the URL.
+        // Only public methods are reachable from the dispatcher — anything
+        // else is treated as a non-existent page (404), exactly like the
+        // underscore shortcut handled in serve_controller().
+        $method = new \ReflectionMethod($controller_class, $this->current_method);
+        if (!$method->isPublic()) {
+            $this->draw_error_page();
+            return;
+        }
+
+        // A public method that requires arguments can never be reached from a URL,
+        // because the dispatcher supplies none. This is decided here, from the method
+        // signature, rather than by catching \ArgumentCountError around the call: a
+        // catch at this level also swallows the ArgumentCountError raised by the
+        // application's own code (a model method called with too few arguments is the
+        // usual case) and reports it as direct URL access, which sends developers
+        // looking in the wrong place.
+        if ($method->getNumberOfRequiredParameters() > 0) {
+            if (defined('ENV') && strtolower(ENV) === 'dev') {
+                $num_required = $method->getNumberOfRequiredParameters();
+                http_response_code(500);
+                die('ArgumentCountError: ' . $this->current_module . '/' . $this->current_method . ' requires ' . $num_required . ' argument(s) and can never be reached by direct URL access. Use segment() to read values from the URL, or call this method from another controller.');
+            } else {
+                http_response_code(403);
+                die('403 Forbidden - Direct URL access not permitted');
+            }
+        }
+
+        if (!Stateless::is_stateless_method($controller_class, $method)) {
+            $this->start_session();
+        }
+
+        $controller_instance = new $controller_class($this->current_module);
+        $controller_instance->{$this->current_method}();
+    }
+
+    /**
+     * Start a PHP session if one is not already active.
+     *
+     * @return void
+     */
+    private function start_session(): void {
+        if (session_status() === PHP_SESSION_NONE) {
+            session_start();
         }
     }
 
@@ -216,6 +244,7 @@ class Core {
         }
 
         if (count($files) > 0) {
+            $this->start_session();
             $_SESSION['tg_return_url'] = current_url();      // For redirecting back
             $_SESSION['tg_target_module'] = $this->current_module;  // For finding SQL files
             redirect('trongate_control');

@@ -1,6 +1,4 @@
 <?php
-session_start();
-
 // Config files
 require_once '../config/config.php';
 require_once '../config/custom_routing.php';
@@ -129,6 +127,7 @@ define('SEGMENTS', $data['segments']);
 define('ASSUMED_URL', $data['assumed_url']);
 
 // Helper files - Load after constants are defined
+require_once __DIR__ . '/Stateless.php';
 require_once 'tg_helpers/flashdata_helper.php';
 require_once 'tg_helpers/form_helper.php';
 require_once 'tg_helpers/string_helper.php';
@@ -151,6 +150,10 @@ if (defined('INTERCEPTORS') && is_array(INTERCEPTORS)) {
         $class = ucfirst($module);
         if (!class_exists($class, false)) {
             throw new RuntimeException("Interceptor class {$class} not defined");
+        }
+
+        if (!Stateless::is_stateless($class, $method) && session_status() === PHP_SESSION_NONE) {
+            session_start();
         }
 
         $instance = new $class($module);
