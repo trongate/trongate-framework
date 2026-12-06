@@ -1,5 +1,5 @@
 <?php
-require_once __DIR__ . '/Stateless.php';
+require_once __DIR__ . '/Attributes/Stateless.php';
 
 /**
  * Core Framework Dispatcher

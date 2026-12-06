@@ -19,8 +19,15 @@ spl_autoload_register(function ($class_name) {
         require_once $file;
         return true;
     }
-    
-    // Priority 2: Check modules directory for module-based classes
+
+    // Priority 2: Check engine/Attributes directory for framework attribute classes
+    $attribute_file = __DIR__ . '/Attributes/' . $class_name . '.php';
+    if (file_exists($attribute_file)) {
+        require_once $attribute_file;
+        return true;
+    }
+
+    // Priority 3: Check modules directory for module-based classes
     // This enables "everything is a module" philosophy (e.g., Db, future SQLite, Postgres, etc.)
     $module_name = strtolower($class_name);
     $module_file = __DIR__ . '/../modules/' . $module_name . '/' . $class_name . '.php';
@@ -127,7 +134,7 @@ define('SEGMENTS', $data['segments']);
 define('ASSUMED_URL', $data['assumed_url']);
 
 // Helper files - Load after constants are defined
-require_once __DIR__ . '/Stateless.php';
+require_once __DIR__ . '/Attributes/Stateless.php';
 require_once 'tg_helpers/flashdata_helper.php';
 require_once 'tg_helpers/form_helper.php';
 require_once 'tg_helpers/string_helper.php';
