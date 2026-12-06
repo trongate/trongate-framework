@@ -37,14 +37,14 @@ class Trongate {
      * Called statically before controller instantiation whenever the dispatched
      * controller and method are not marked #[Stateless]. Override this method in
      * a module controller to customize session options, cookie parameters, or
-     * save handlers.
+     * save handlers. Overrides must keep the $method parameter so PHP accepts
+     * the signature, even when they don't use it.
      *
-     * Overrides may optionally accept the target method name:
-     * `public static function _start_session(string $method = ''): void`
-     *
+     * @param string $method The controller (or interceptor) method about to run,
+     *                       for per-action session behaviour such as read_and_close.
      * @return void
      */
-    public static function _start_session(): void {
+    public static function _start_session(string $method): void {
         if (session_status() === PHP_SESSION_NONE) {
             session_start();
         }
