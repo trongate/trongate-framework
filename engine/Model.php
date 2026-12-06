@@ -1,559 +1,312 @@
 <?php
+/**
+ * Model Base Class
+ *
+ * Provides automatic loading and method delegation to module-specific model files.
+ * Also serves as the data access layer, providing database connections for both
+ * the default database and alternative database groups.
+ * 
+ * In Trongate v2, models can also load and use other modules via $this->module().
+ */
 class Model {
 
-    private $host = HOST;
-    private $port = '';
-    private $user = USER;
-    private $pass = PASSWORD;
-    private $dbname = DATABASE;
+    // Cache for loaded model instances
+    private array $loaded_models = [];
 
-    private $dbh;
-    private $stmt;
-    private $error;
-    private $debug = false;
-    private $query_caveat = 'The query shown above is how the query would look <i>before</i> binding.';
-    private $current_module;
+    // Cache for Db instances (default and alternative database groups)
+    private array $db_instances = [];
 
-    public function __construct($current_module = null) {
+    // Cache for loaded module instances
+    private array $loaded_modules = [];
 
-        if (DATABASE == '') {
+    // The module that instantiated this Model instance
+    private ?string $current_module = null;
+
+    /**
+     * Constructor for Model class.
+     *
+     * @param string|null $module_name The name of the module calling this model.
+     */
+    public function __construct(?string $module_name = null) {
+        $this->current_module = $module_name;
+    }
+
+    /**
+     * Magic method to provide access to database connections and loaded modules.
+     *
+     * This method handles:
+     * 1. Primary database access via $this->db (always available)
+     * 2. Alternative database groups via $this->groupname (e.g., $this->analytics)
+     * 3. Previously loaded modules via $this->module_name (if $this->module() was called)
+     *
+     * The decision logic:
+     * - If 'db' → Return Db instance for default database
+     * - If it's a configured database group → Return Db instance for that group
+     * - If it's a loaded module → Return that module instance
+     * - Otherwise → Throw helpful error
+     *
+     * @param string $key The property name (e.g., 'db', 'analytics', 'tax', etc.).
+     * @return mixed The Db instance or module instance for the requested key.
+     * @throws Exception If the property is not valid.
+     */
+    public function __get(string $key) {
+        // Check if it's a cached Db instance (database connection)
+        if (isset($this->db_instances[$key])) {
+            return $this->db_instances[$key];
+        }
+
+        // Handle primary database (always accessible)
+        if ($key === 'db') {
+            return $this->db_instances[$key] = new Db($this->current_module);
+        }
+
+        // Handle alternative database groups
+        // Check if this key corresponds to a configured database group
+        if ($this->is_database_group($key)) {
+            return $this->db_instances[$key] = new Db($this->current_module, $key);
+        }
+
+        // Check if it's a previously loaded module
+        if (isset($this->loaded_modules[$key])) {
+            return $this->loaded_modules[$key];
+        }
+
+        // Not found anywhere - throw helpful error
+        $error_msg = "Undefined property: Model::\${$key}. ";
+        
+        if ($this->is_potential_module($key)) {
+            $error_msg .= "If '{$key}' is a module, call \$this->module('{$key}') before using it. ";
+        }
+        
+        if ($this->is_potential_database_group($key)) {
+            $error_msg .= "If '{$key}' is meant to be a database group, ensure it is configured in /config/database.php";
+        }
+        
+        throw new Exception($error_msg);
+    }
+
+    /**
+     * Loads a module and makes it available as a property in model files.
+     * 
+     * This enables models to use other modules:
+     * $this->module('email_sender');
+     * $this->email_sender->send($to, $subject, $body);
+     *
+     * @param string $target_module The name of the target module to load.
+     * @return void
+     * @throws Exception If the module cannot be found.
+     */
+    public function module(string $target_module): void {
+        // Don't reload if already loaded
+        if (isset($this->loaded_modules[$target_module])) {
             return;
         }
 
-        $this->port = (defined('PORT') ? PORT : '3306');
-        $this->current_module = $current_module;
+        // Build the controller path and class name
+        $controller_class = ucfirst($target_module);
+        $controller_path = '../modules/' . $target_module . '/' . $controller_class . '.php';
+        $is_child_module = false;
 
-        $dsn = 'mysql:host=' . $this->host . ';port=' . $this->port . ';dbname=' . $this->dbname;
-        $options = array(
-            PDO::ATTR_PERSISTENT => true,
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION
-        );
-
-        try {
-            $this->dbh = new PDO($dsn, $this->user, $this->pass, $options);
-        } catch (PDOException $e) {
-            $this->error = $e->getMessage();
-            echo $this->error;
-            die();
+        // If standard path doesn't exist, try child module
+        if (!file_exists($controller_path)) {
+            $child_module_info = $this->try_child_module_path($target_module);
+            $controller_path = $child_module_info['path'];
+            $controller_class = $child_module_info['class'];
+            $is_child_module = true;
         }
-    }
-
-    private function get_param_type($value) {
-
-        switch (true) {
-            case is_int($value):
-                $type = PDO::PARAM_INT;
-                break;
-            case is_bool($value):
-                $type = PDO::PARAM_BOOL;
-                break;
-            case is_null($value):
-                $type = PDO::PARAM_NULL;
-                break;
-            default:
-                $type = PDO::PARAM_STR;
+        
+        // Load and instantiate the module
+        require_once $controller_path;
+        
+        if (!class_exists($controller_class)) {
+            throw new Exception("Module class not found: {$controller_class}");
         }
-
-        return $type;
-    }
-
-    function prepare_and_execute($sql, $data) {
-
-        $this->stmt = $this->dbh->prepare($sql);
-
-        if (isset($data[0])) { //unnamaed data
-            return $this->stmt->execute($data);
-        } else {
-
-            foreach ($data as $key => $value) {
-                $type = $this->get_param_type($value);
-                $this->stmt->bindValue(":$key", $value, $type);
+        
+        // Create the module instance
+        $module_instance = new $controller_class($target_module);
+        
+        // Store the module instance using the original target_module as key
+        $this->loaded_modules[$target_module] = $module_instance;
+        
+        // For child modules, also store under the child module name for easy access
+        if ($is_child_module) {
+            $bits = explode('-', $target_module);
+            if (count($bits) === 2) {
+                $child_module_name = strtolower($bits[1]);
+                $this->loaded_modules[$child_module_name] = $module_instance;
             }
-
-            return $this->stmt->execute();
         }
     }
 
-    private function get_table_from_url() {
-        // Use $this->current_module if set, otherwise, use the first URL segment
-        return isset($this->current_module) ? $this->current_module : segment(1);
-    }
+    /**
+     * Try to find a child module controller.
+     *
+     * @param string $target_module The target module name.
+     * @return array An array containing 'path' and 'class' keys.
+     * @throws Exception If the controller cannot be found.
+     */
+    private function try_child_module_path(string $target_module): array {
+        $bits = explode('-', $target_module);
 
-    private function correct_tablename($target_tbl) {
-        $bits = explode('-', $target_tbl);
-        $num_bits = count($bits);
-        if ($num_bits > 1) {
-            $target_tbl = $bits[$num_bits - 1];
-        }
+        if (count($bits) === 2 && strlen($bits[1]) > 0) {
+            $parent_module = strtolower($bits[0]);
+            $child_module = strtolower($bits[1]);
+            $controller_class = ucfirst($child_module);
 
-        return $target_tbl;
-    }
+            $controller_path = '../modules/' . $parent_module . '/' . $child_module . '/' . $controller_class . '.php';
 
-    private function add_limit_offset($sql, $limit, $offset) {
-
-        if ((is_numeric($limit)) && (is_numeric($offset))) {
-            $limit_results = true;
-            $sql .= " LIMIT $offset, $limit";
-        }
-
-        return $sql;
-    }
-
-    protected function _get_all_tables() {
-        $tables = [];
-        $sql = 'show tables';
-        $column_name = 'Tables_in_' . DATABASE;
-        $rows = $this->query($sql, 'array');
-        foreach ($rows as $row) {
-            $tables[] = $row[$column_name];
-        }
-
-        return $tables;
-    }
-
-    public function get($order_by = null, $target_tbl = null, $limit = null, $offset = null) {
-
-        $order_by = (!isset($order_by)) ? 'id' : $order_by;
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = "SELECT * FROM $target_tbl order by $order_by";
-
-        if ((isset($limit)) && (isset($offset))) {
-            settype($limit, 'int');
-            settype($offset, 'int');
-            $sql = $this->add_limit_offset($sql, $limit, $offset);
-        }
-
-        if ($this->debug == true) {
-            $data = [];
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $stmt = $this->dbh->prepare($sql);
-        $stmt->execute();
-        $query = $stmt->fetchAll(PDO::FETCH_OBJ);
-        return $query;
-    }
-
-    public function get_where_custom($column, $value, $operator = '=', $order_by = 'id', $target_tbl = null, $limit = null, $offset = null) {
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $data[$column] = $value;
-        $sql = "SELECT * FROM $target_tbl where $column $operator :$column order by $order_by";
-
-        if ((isset($limit))) {
-
-            if (!isset($offset)) {
-                $offset = 0;
+            if (file_exists($controller_path)) {
+                return [
+                    'path' => $controller_path,
+                    'class' => $controller_class
+                ];
             }
-
-            $sql = $this->add_limit_offset($sql, $limit, $offset);
         }
 
-        if ($this->debug == true) {
-
-            $operator = strtoupper($operator);
-            if (($operator == 'LIKE') || ($operator == 'NOT LIKE')) {
-                $value = '%' . $value . '%';
-                $data[$column] = $value;
-            }
-
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $result = $this->prepare_and_execute($sql, $data);
-
-        if ($result == true) {
-            $items = $this->stmt->fetchAll(PDO::FETCH_OBJ);
-            return $items;
-        }
+        throw new Exception("Module controller not found: {$target_module}");
     }
 
-    //fetch a single record
-    public function get_where($id, $target_tbl = null) {
-
-        $data['id'] = (int) $id;
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
+    /**
+     * Magic method to handle calls to module-specific model methods.
+     * Automatically loads the appropriate <Module>_model.php file and forwards the method call.
+     *
+     * @param string $method The name of the method being called.
+     * @param array $arguments The arguments passed to the method.
+     * @return mixed The result of the method call.
+     * @throws Exception If the model file or method cannot be found.
+     */
+    public function __call(string $method, array $arguments) {
+        // Get the calling module from the current_module property
+        if (!isset($this->current_module)) {
+            throw new Exception("Model class cannot determine the calling module. Please ensure the module name is set.");
         }
 
-        $sql = "SELECT * FROM $target_tbl where id = :id";
+        $module_name = $this->current_module;
 
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
+        // Load the model if not already loaded
+        if (!isset($this->loaded_models[$module_name])) {
+            $this->load_model($module_name);
         }
 
-        $result = $this->prepare_and_execute($sql, $data);
+        // Get the model instance
+        $model_instance = $this->loaded_models[$module_name];
 
-        if ($result == true) {
-            $item = $this->stmt->fetch(PDO::FETCH_OBJ);
-            return $item;
+        // Check if the method exists in the model
+        if (!method_exists($model_instance, $method)) {
+            $model_class = ucfirst($module_name) . '_model';
+            throw new Exception("Method '{$method}' not found in {$model_class} class.");
         }
+
+        // Call the method and return the result
+        return call_user_func_array([$model_instance, $method], $arguments);
     }
 
-    //fetch a single record (alternative version)
-    public function get_one_where($column, $value, $target_tbl = null) {
-        $data[$column] = $value;
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = "SELECT * FROM $target_tbl where $column = :$column";
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $result = $this->prepare_and_execute($sql, $data);
-
-        if ($result == true) {
-            $item = $this->stmt->fetch(PDO::FETCH_OBJ);
-            return $item;
-        }
+    /**
+     * Check if a property key corresponds to a configured database group.
+     * This checks the global $databases array defined in /config/database.php
+     *
+     * @param string $key The property name to check.
+     * @return bool True if it's a valid database group, false otherwise.
+     */
+    private function is_database_group(string $key): bool {
+        return isset($GLOBALS['databases'][$key]);
     }
 
-    public function get_many_where($column, $value, $target_tbl = null) {
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $data[$column] = $value;
-        $sql = 'select * from ' . $target_tbl . ' where ' . $column . ' = :' . $column;
-
-        $query = $this->query_bind($sql, $data, 'object');
-
-        return $query;
+    /**
+     * Check if a key might be a module (for better error messages).
+     * This is a heuristic check - if a module directory exists with this name.
+     *
+     * @param string $key The property name to check.
+     * @return bool True if it looks like a module might exist, false otherwise.
+     */
+    private function is_potential_module(string $key): bool {
+        $module_path = '../modules/' . strtolower($key) . '/' . ucfirst($key) . '.php';
+        return file_exists($module_path);
     }
 
-    public function count($target_tbl = null) {
-        //return number of rows on a table
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = "SELECT COUNT(id) as total FROM $target_tbl";
-        $data = [];
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data);
-        }
-
-        $result = $this->prepare_and_execute($sql, $data);
-
-        if ($result == true) {
-            $obj = $this->stmt->fetch(PDO::FETCH_OBJ);
-            return $obj->total;
-        }
+    /**
+     * Check if a key might be intended as a database group (for better error messages).
+     *
+     * @param string $key The property name to check.
+     * @return bool True if it's not a module and could be a db group name, false otherwise.
+     */
+    private function is_potential_database_group(string $key): bool {
+        // If it's lowercase and not a module, it might be intended as a db group
+        return strtolower($key) === $key && !$this->is_potential_module($key);
     }
 
-    public function count_where($column, $value, $operator = '=', $order_by = 'id', $target_tbl = null, $limit = null, $offset = null) {
-        //return number of rows on table (with query customisation)
-
-        $query = $this->get_where_custom($column, $value, $operator, $order_by, $target_tbl, $limit, $offset);
-        $num_rows = count($query);
-        return $num_rows;
-    }
-
-    public function count_rows($column, $value, $target_tbl = null) {
-        //simplified version of count_where (accepts one condition)
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $data[$column] = $value;
-        $sql = 'SELECT COUNT(id) as total from ' . $target_tbl . ' where ' . $column . ' = :' . $column;
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data);
-        }
-
-        $result = $this->prepare_and_execute($sql, $data);
-
-        if ($result == true) {
-            $obj = $this->stmt->fetch(PDO::FETCH_OBJ);
-            return $obj->total;
-        }
-    }
-
-    public function get_max($target_tbl = null) {
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = "SELECT MAX(id) AS max_id FROM $target_tbl";
-        $data = [];
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data);
-        }
-
-        $result = $this->prepare_and_execute($sql, $data);
-
-        if ($result == true) {
-            $assoc = $this->stmt->fetch(PDO::FETCH_ASSOC);
-            $max_id = $assoc['max_id'];
-            return $max_id;
-        }
-    }
-
-    public function show_query($query, $data, $caveat = null) {
-        $keys = array();
-        $values = $data;
-        $named_params = true;
-
-        # build a regular expression for each parameter
-        foreach ($data as $key => $value) {
-
-            if (is_string($key)) {
-                $keys[] = '/:' . $key . '/';
+    /**
+     * Loads a module-specific model file.
+     *
+     * @param string $module_name The name of the module whose model should be loaded.
+     * @return void
+     * @throws Exception If the model file or class cannot be found.
+     */
+    private function load_model(string $module_name): void {
+        // Build the model class name and file path
+        // Handle child modules (format: parent-child)
+        if (strpos($module_name, '-') !== false) {
+            $bits = explode('-', $module_name);
+            if (count($bits) === 2) {
+                $child_module = $bits[1];
+                $model_class = ucfirst($child_module) . '_model';
             } else {
-                $keys[] = '/[?]/';
-                $named_params = false;
+                $model_class = ucfirst($module_name) . '_model';
             }
-
-            if (is_string($value))
-                $values[$key] = "'" . $value . "'";
-
-            if (is_array($value))
-                $values[$key] = "'" . implode("','", $value) . "'";
-
-            if (is_null($value))
-                $values[$key] = 'NULL';
-        }
-
-        if ($named_params == true) {
-            $query = preg_replace($keys, $values, $query);
         } else {
+            $model_class = ucfirst($module_name) . '_model';
+        }
+        
+        $model_path = $this->get_model_path($module_name, $model_class);
 
-            $query = $query . ' ';
-            $bits = explode(' ? ', $query);
+        // Require the model file
+        require_once $model_path;
 
-            $query = '';
-            for ($i = 0; $i < count($bits); $i++) {
-                $query .= $bits[$i];
+        // Check if the class exists
+        if (!class_exists($model_class)) {
+            throw new Exception("Model class '{$model_class}' not found in {$model_path}");
+        }
 
-                if (isset($values[$i])) {
-                    $query .= ' ' . $values[$i] . ' ';
-                }
+        // Instantiate the model and cache it
+        $this->loaded_models[$module_name] = new $model_class($module_name);
+    }
+
+    /**
+     * Get the path to a module's model file, handling both standard and child modules.
+     *
+     * @param string $module_name The name of the module.
+     * @param string $model_class The name of the model class.
+     * @return string The path to the model file.
+     * @throws Exception If the model file cannot be found.
+     */
+    private function get_model_path(string $module_name, string $model_class): string {
+        $possible_paths = [];
+
+        // Priority 1: Standard module path
+        $possible_paths[] = '../modules/' . $module_name . '/' . $model_class . '.php';
+
+        // Priority 2: Child module path (for parent-child module structure)
+        if (strpos($module_name, '-') !== false) {
+            $bits = explode('-', $module_name);
+
+            if (count($bits) === 2 && strlen($bits[1]) > 0) {
+                $parent_module = strtolower($bits[0]);
+                $child_module = strtolower($bits[1]);
+                $model_class_name = ucfirst($child_module) . '_model';
+                $possible_paths[] = '../modules/' . $parent_module . '/' . $child_module . '/' . $model_class_name . '.php';
             }
         }
 
-        if (!isset($caveat)) {
-            $caveat_info = '';
-        } else {
-
-            $caveat_info = '<br><hr><div style="font-size: 0.8em;"><b>PLEASE NOTE:</b> ' . $caveat;
-            $caveat_info .= ' PDO currently has no means of displaying previous query executed.</div>';
-        }
-
-        echo '<div class="tg-rprt"><b>QUERY TO BE EXECUTED:</b><br><br>  -> ';
-        echo $query . $caveat_info . '</div>';
-?>
-
-        <style>
-            .tg-rprt {
-                color: #383623;
-                background-color: #efe79e;
-                font-family: "Lucida Console", Monaco, monospace;
-                padding: 1em;
-                border: 1px #383623 solid;
-                clear: both !important;
-                margin: 1em 0;
+        // Check each possible path
+        foreach ($possible_paths as $model_path) {
+            if (file_exists($model_path)) {
+                return $model_path;
             }
-        </style>
+        }
 
-<?php
+        // Model file not found
+        $attempted_paths = implode("\n- ", $possible_paths);
+        throw new Exception("Model file '{$model_class}.php' not found for module '{$module_name}'. Attempted paths:\n- {$attempted_paths}");
     }
 
-    public function insert($data, $target_tbl = null) {
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = 'INSERT INTO `' . $target_tbl . '` (';
-        $sql .= '`' . implode("`, `", array_keys($data)) . '`)';
-        $sql .= ' VALUES (';
-
-        foreach ($data as $key => $value) {
-            $sql .= ':' . $key . ', ';
-        }
-
-        $sql = rtrim($sql, ', ');
-        $sql .= ')';
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $this->prepare_and_execute($sql, $data);
-        $id = $this->dbh->lastInsertId();
-        return $id;
-    }
-
-
-    public function update($update_id, $data, $target_tbl = null) {
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = "UPDATE `$target_tbl` SET ";
-
-        foreach ($data as $key => $value) {
-            $sql .= "`$key` = :$key, ";
-        }
-
-        $sql = rtrim($sql, ', ');
-        $sql .= " WHERE `$target_tbl`.`id` = :id";
-
-        $data['id'] = (int) $update_id;
-        $data = $data;
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $this->prepare_and_execute($sql, $data);
-    }
-
-    public function update_where($column, $column_value, $data, $target_tbl = null) {
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = "UPDATE `$target_tbl` SET ";
-
-        foreach ($data as $key => $value) {
-            $sql .= "`$key` = :$key, ";
-        }
-
-        $sql = rtrim($sql, ', ');
-        $sql .= " WHERE `$target_tbl`.`$column` = :value";
-
-        $data['value'] = $column_value;
-        $data = $data;
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $this->prepare_and_execute($sql, $data);
-    }
-
-
-
-    public function delete($id, $target_tbl = null) {
-
-        if (!isset($target_tbl)) {
-            $target_tbl = $this->get_table_from_url();
-        }
-
-        $sql = "DELETE from `$target_tbl` WHERE id = :id ";
-        $data['id'] = (int) $id;
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $this->prepare_and_execute($sql, $data);
-    }
-
-    public function query($sql, $return_type = false) {
-
-        //WARNING: very high risk of SQL injection - use with caution!
-        $data = [];
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data);
-        }
-
-        $this->prepare_and_execute($sql, $data);
-
-        if (($return_type == 'object') || ($return_type == 'array')) {
-
-            if ($return_type == 'object') {
-                $query = $this->stmt->fetchAll(PDO::FETCH_OBJ);
-            } else {
-                $query = $this->stmt->fetchAll(PDO::FETCH_ASSOC);
-            }
-
-            return $query;
-        }
-    }
-
-    public function query_bind($sql, $data, $return_type = false) {
-
-        if ($this->debug == true) {
-            $query_to_execute = $this->show_query($sql, $data, $this->query_caveat);
-        }
-
-        $this->prepare_and_execute($sql, $data);
-
-        if (($return_type == 'object') || ($return_type == 'array')) {
-
-            if ($return_type == 'object') {
-                $query = $this->stmt->fetchAll(PDO::FETCH_OBJ);
-            } else {
-                $query = $this->stmt->fetchAll(PDO::FETCH_ASSOC);
-            }
-
-            return $query;
-        }
-    }
-
-    public function attempt_truncate($tablename) {
-        $num_rows = $this->count($tablename);
-
-        if ($num_rows == 0) {
-            $sql = 'TRUNCATE ' . $tablename;
-            $this->query($sql);
-        }
-    }
-
-    public function insert_batch($table, array $records) {
-
-        //WARNING:  Never let your website visitors invoke this method!
-        $fields = array_keys($records[0]);
-        $placeHolders = substr(str_repeat(',?', count($fields)), 1);
-        $values = [];
-        foreach ($records as $record) {
-            array_push($values, ...array_values($record));
-        }
-
-        $sql = 'INSERT INTO ' . $table . ' (';
-        $sql .= implode(',', $fields);
-        $sql .= ') VALUES (';
-        $sql .= implode('),(', array_fill(0, count($records), $placeHolders));
-        $sql .= ')';
-
-        $stmt = $this->dbh->prepare($sql);
-        $stmt->execute($values);
-
-        $count = $stmt->rowCount();
-        return $count;
-    }
-
-    public function exec($sql) {
-        if (ENV == 'dev') {
-            //this gets used on auto module table setups
-            $stmt = $this->dbh->prepare($sql);
-            $stmt->execute();
-        } else {
-            echo 'Feature disabled, since not on \'dev\' mode.';
-        }
-    }
 }

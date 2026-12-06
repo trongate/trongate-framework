@@ -1,35 +1,55 @@
 <?php
-
 /**
  * Get the current URL of the web page.
  *
  * @return string The current URL as a string.
  */
 function current_url(): string {
-    $current_url = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? "https" : "http") . "://" . $_SERVER['HTTP_HOST'] .  $_SERVER['REQUEST_URI'];
-    return $current_url;
+    return Modules::run('url/current_url');
 }
 
 /**
- * Get a specific URL segment.
+ * Retrieve a segment from the current URL path, with optional type casting.
  *
- * @param int $num The segment number to retrieve.
- * @param string|null $var_type (Optional) The desired data type of the segment value. Default is null.
- * @return mixed The value of the specified URL segment.
+ * This function fetches a specific segment from the URL based on its
+ * 1-based position. URL segments are not implicitly injected into controller
+ * methods; they must be explicitly retrieved using this helper.
+ *
+ * Example URL:
+ * example.com/users/profile/123
+ *
+ * Segment values:
+ * - segment(1) returns "users"
+ * - segment(2) returns "profile"
+ * - segment(3) returns "123"
+ *
+ * Optional type casting is performed using PHP's native settype() function,
+ * allowing input to be coerced at the point of retrieval. This encourages
+ * explicit handling, improves clarity, and strengthens security by ensuring
+ * predictable data types.
+ *
+ * Supported types include:
+ * "int", "integer", "float", "double",
+ * "string", "bool", "boolean",
+ * "array", "object", "null"
+ *
+ * @param int $num
+ * The 1-based index of the URL segment to retrieve.
+ *
+ * @param string|null $var_type
+ * Optional. A PHP data type to cast the segment value to.
+ * If null, the segment is returned as a string.
+ *
+ * @return mixed
+ * The value of the requested URL segment, cast to the specified type
+ * if provided. Returns an empty string if the segment does not exist.
  */
-function segment(int $num, ?string $var_type = null) {
-    $segments = SEGMENTS;
-    if (isset($segments[$num])) {
-        $value = $segments[$num];
-    } else {
-        $value = '';
-    }
-
-    if (isset($var_type)) {
-        settype($value, $var_type);
-    }
-
-    return $value;
+function segment(int $num, ?string $var_type = null): mixed {
+    $data = [
+        'num' => $num,
+        'var_type' => $var_type
+    ];
+    return Modules::run('url/segment', $data);
 }
 
 /**
@@ -39,74 +59,67 @@ function segment(int $num, ?string $var_type = null) {
  * @return string The URL without the query string.
  */
 function remove_query_string(string $string): string {
-    $parts = explode("?", $string, 2);
-    return $parts[0];
+    return Modules::run('url/remove_query_string', $string);
+}
+
+/**
+ * Get the number of segments in the current URL after the base URL.
+ *
+ * @return int The number of URL segments after the base URL.
+ */
+function get_num_segments(): int {
+    return Modules::run('url/get_num_segments');
+}
+
+/**
+ * Get the value of the last segment of the current URL.
+ *
+ * @return string The last segment of the URL.
+ */
+function get_last_segment(): string {
+    return Modules::run('url/get_last_segment');
 }
 
 /**
  * Perform an HTTP redirect to the specified URL.
+ * * If the provided target URL does not start with 'http', it is assumed
+ * to be an internal route, and the BASE_URL is automatically prepended.
  *
- * @param string $target_url The URL to which the redirect should occur.
+ * @param string $target_url The URL or internal route to redirect to.
  * @return void
  */
 function redirect(string $target_url): void {
-    $str = substr($target_url, 0, 4);
-    if ($str != 'http') {
-        $target_url = BASE_URL . $target_url;
-    }
-
-    header('location: ' . $target_url);
-    die();
+    Modules::run('url/redirect', $target_url);
 }
 
 /**
  * Get the URL of the previous page, if available.
  *
- * @return string The URL of the previous page as a string.
+ * @return string The URL of the previous page or an empty string.
  */
 function previous_url(): string {
-    if (isset($_SERVER['HTTP_REFERER'])) {
-        $url = $_SERVER['HTTP_REFERER'];
-    } else {
-        $url = '';
-    }
-    return $url;
+    return Modules::run('url/previous_url');
 }
 
 /**
- * Generate an HTML anchor (link) element.
+ * Generates an HTML anchor tag with optional URL resolution and XSS protection.
  *
- * @param string $target_url The URL to link to.
- * @param mixed $text The link text or boolean value to indicate no link.
- * @param array|null $attributes (Optional) An associative array of HTML attributes for the anchor element.
- * @param string|null $additional_code (Optional) Additional HTML code to append to the anchor element.
- * @return string The HTML anchor element as a string.
+ * This function creates an anchor tag (<a>). If the URL is relative (does not
+ * start with 'http://', 'https://', or '//'), the BASE_URL constant is
+ * prepended to ensure the link points to the correct internal route.
+ *
+ * Attributes and URLs are automatically escaped to prevent XSS attacks.
+ *
+ * @param string $url The destination URL. Can be relative or absolute.
+ * @param string|null $text The visible link text. If null, the URL is used.
+ * @param array $attributes Associative array of HTML attributes (e.g., ['class' => 'btn']).
+ * @return string The generated HTML anchor tag.
  */
-function anchor(string $target_url, $text, ?array $attributes = null, ?string $additional_code = null): string {
-    $str = substr($target_url, 0, 4);
-    if ($str != 'http') {
-        $target_url = BASE_URL . $target_url;
-    }
-
-    $target_url = attempt_return_nice_url($target_url);
-
-    $text_type = gettype($text);
-
-    if ($text_type === 'boolean') {
-        return $target_url;
-    }
-
-    $extra = '';
-    if (isset($attributes)) {
-        foreach ($attributes as $key => $value) {
-            $extra .= ' ' . $key . '="' . $value . '"';
-        }
-    }
-
-    if (isset($additional_code)) {
-        $extra .= ' ' . $additional_code;
-    }
-
-    $link = '<a href="' . $target_url . '"' . $extra . '>' . $text . '</a>';
-    return $link;
+function anchor(string $url, ?string $text = null, array $attributes = []): string {
+    $data = [
+        'url' => $url,
+        'text' => $text,
+        'attributes' => $attributes
+    ];
+    return Modules::run('url/anchor', $data);
 }

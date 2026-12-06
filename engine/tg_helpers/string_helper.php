@@ -1,5 +1,4 @@
 <?php
-
 /**
  * Truncates a string to a specified maximum length.
  *
@@ -8,11 +7,8 @@
  * @return string The truncated string with an ellipsis (...) if necessary.
  */
 function truncate_str(string $value, int $max_length): string {
-    if (strlen($value) <= $max_length) {
-        return $value;
-    } else {
-        return substr($value, 0, $max_length) . '...';
-    }
+    $data = ['value' => $value, 'max_length' => $max_length];
+    return Modules::run('string_service/truncate_str', $data);
 }
 
 /**
@@ -23,14 +19,50 @@ function truncate_str(string $value, int $max_length): string {
  * @return string The truncated string with an ellipsis (...) if necessary.
  */
 function truncate_words(string $value, int $max_words): string {
-    $words = explode(' ', $value);
+    $data = ['value' => $value, 'max_words' => $max_words];
+    return Modules::run('string_service/truncate_words', $data);
+}
 
-    if (count($words) <= $max_words) {
-        return $value;
-    } else {
-        $truncated = implode(' ', array_slice($words, 0, $max_words));
-        return $truncated . '...';
-    }
+/**
+ * Retrieves the last part of a string based on a delimiter.
+ *
+ * @param string $str The input string to retrieve the last part from.
+ * @param string $delimiter The delimiter used to split the string (default: '-').
+ * @return string The last part of the input string.
+ */
+function get_last_part(string $str, string $delimiter = '-'): string {
+    $data = ['str' => $str, 'delimiter' => $delimiter];
+    return Modules::run('string_service/get_last_part', $data);
+}
+
+/**
+ * Extracts a substring from a given string, defined by start and end delimiters.
+ * This function searches for the first occurrence of the start delimiter and the first subsequent
+ * occurrence of the end delimiter, and returns the text found between them. If either delimiter
+ * is not found, or if they are in the wrong order, an empty string is returned.
+ *
+ * @param string $string The full string from which to extract content.
+ * @param string $start_delim The starting delimiter of the content to extract.
+ * @param string $end_delim The ending delimiter of the content to extract.
+ * @return string The content found between the specified delimiters or an empty string if no content is found.
+ */
+function extract_content(string $string, string $start_delim, string $end_delim): string {
+    $data = ['string' => $string, 'start_delim' => $start_delim, 'end_delim' => $end_delim];
+    return Modules::run('string_service/extract_content', $data);
+}
+
+/**
+ * Removes a portion of a string between two given substrings.
+ *
+ * @param string $start The starting substring.
+ * @param string $end The ending substring.
+ * @param string $haystack The string from which to remove the substring.
+ * @param bool $remove_all Optional argument to remove all matching portions. Defaults to false.
+ * @return string The modified string.
+ */
+function remove_substr_between(string $start, string $end, string $haystack, bool $remove_all = false): string {
+    $data = ['start' => $start, 'end' => $end, 'haystack' => $haystack, 'remove_all' => $remove_all];
+    return Modules::run('string_service/remove_substr_between', $data);
 }
 
 /**
@@ -40,73 +72,75 @@ function truncate_words(string $value, int $max_words): string {
  * @param string|null $currency_symbol The optional currency symbol to be added.
  * @return string|float The formatted nice price.
  */
-function nice_price(float $num, ?string $currency_symbol = null): string|float {
-    $num = number_format($num, 2);
-    $nice_price = str_replace('.00', '', $num);
-
-    if (isset($currency_symbol)) {
-        $nice_price = $currency_symbol . $nice_price;
-    }
-
-    return $nice_price;
+function nice_price(float $num, ?string $currency_symbol = null): string {
+    $data = ['num' => $num, 'currency_symbol' => $currency_symbol];
+    return Modules::run('string_service/nice_price', $data);
 }
 
 /**
- * Accepts a string, converts it to lowercase, replaces all non-alphanumeric characters with a dash,
- * and trims any leading or trailing dashes.
- * 
- * @author Special thanks to framex who posted this fix on the help-bar
- * @see https://trongate.io/help_bar/thread/h7W9QyPcsx69
- * 
- * @param string value The string to be converted.
- * @param bool transliteration If you want to transliterate the string, set this to true.
- * 
- * @return string The slugified version of the string.
+ * Converts a string into a URL-friendly slug format.
+ *
+ * This function will transliterate the string if the 'intl' extension is loaded and transliteration is set to true.
+ * It then converts any non-alphanumeric characters to dashes, trims them from the start and end, and converts everything to lowercase.
+ *
+ * @param string $value The string to be converted into a slug.
+ * @param bool $transliteration Whether to transliterate characters to ASCII.
+ * @return string The slugified version of the input string.
  */
-function url_title($value, $transliteration = true) {
-    if (extension_loaded('intl') && $transliteration === true) {
-        $transliterator = \Transliterator::create('Any-Latin; Latin-ASCII');
-        $value = $transliterator->transliterate($value);
-    }
-    $slug = html_entity_decode($value, ENT_QUOTES, 'UTF-8');
-    $slug = preg_replace('~[^\pL\d]+~u', '-', $slug);
-    $slug = trim($slug, '- ');
-    $slug = strtolower($slug);
-    return $slug;
+function url_title(string $value, bool $transliteration = true): string {
+    $data = ['value' => $value, 'transliteration' => $transliteration];
+    return Modules::run('string_service/url_title', $data);
+}
+
+/**
+ * Sanitizes a filename for safe storage and usage.
+ *
+ * This function leverages url_title() to handle international characters, special characters,
+ * and whitespace while preserving the file extension. The result is a clean, URL-safe filename
+ * that's safe to store on the filesystem and serve via HTTP.
+ *
+ * Features:
+ * - Transliterates international characters (e.g., "Москва.jpg" → "moskva.jpg")
+ * - Removes or replaces special characters and whitespace
+ * - Preserves and normalizes file extensions
+ * - Prevents null byte attacks
+ * - Generates fallback names for edge cases
+ * - Limits filename length to prevent filesystem issues
+ *
+ * Examples:
+ *   sanitize_filename('My Photo (1).jpg')        → 'my-photo-1.jpg'
+ *   sanitize_filename('Москва 2024.png')         → 'moskva-2024.png' (with intl)
+ *   sanitize_filename('café résumé.pdf')         → 'cafe-resume.pdf' (with intl)
+ *   sanitize_filename('北京_beijing.jpg')         → 'bei-jing-beijing.jpg' (with intl)
+ *   sanitize_filename('file@#$%.txt')            → 'file.txt'
+ *   sanitize_filename('my   multiple   spaces')  → 'my-multiple-spaces'
+ *
+ * @param string $filename The filename to sanitize.
+ * @param bool $transliteration Whether to transliterate international characters to ASCII (default: true).
+ * @param int $max_length Maximum length for the base filename, excluding extension (default: 200).
+ * @return string The sanitized filename with preserved extension.
+ * @throws InvalidArgumentException If filename contains null bytes.
+ */
+function sanitize_filename(string $filename, bool $transliteration = true, int $max_length = 200): string {
+    $data = ['filename' => $filename, 'transliteration' => $transliteration, 'max_length' => $max_length];
+    return Modules::run('string_service/sanitize_filename', $data);
 }
 
 /**
  * Safely escape and format a string for various output contexts.
  *
- * @param string $input The string to be escaped.
- * @param string $encoding (Optional) The character encoding to use for escaping. Defaults to 'UTF-8'.
- * @param string $output_format (Optional) The desired output format: 'html' (default), 'xml', 'json', 'javascript', or 'attribute'.
- * 
+ * @param string|null $input The string to be escaped. Null values are converted to empty strings.
+ * @param string $output_format The desired output format: 'html' (default), 'xml', 'json', 'javascript', or 'attribute'.
+ * @param string $encoding The character encoding to use for escaping. Defaults to 'UTF-8'.
+ *
  * @return string The escaped and formatted string ready for safe inclusion in the specified context.
- * @throws Exception if an unsupported output format is provided.
+ * @throws InvalidArgumentException if an unsupported output format is provided.
+ * @throws RuntimeException if encoding fails due to invalid character encoding.
+ * @throws JsonException if JSON encoding fails (requires PHP 7.3+).
  */
-function out(string $input, string $encoding = 'UTF-8', string $output_format = 'html'): string {
-    $flags = ENT_QUOTES;
-
-    if ($output_format === 'xml') {
-        $flags = ENT_XML1;
-    } elseif ($output_format === 'json') {
-        // Customize JSON escaping as needed
-        $input = json_encode($input, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-        $flags = ENT_NOQUOTES;
-    } elseif ($output_format === 'javascript') {
-        // JavaScript-encode the input
-        $input = json_encode($input, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-    } elseif ($output_format === 'attribute') {
-        // Escape for HTML attributes
-        $flags = ENT_QUOTES;
-    } else {
-        // Dynamically choose the right function
-        $input = ($output_format === 'html') ? htmlspecialchars($input, $flags, $encoding) : htmlentities($input, $flags, $encoding);
-        return $input;
-    }
-
-    return htmlspecialchars($input, $flags, $encoding);
+function out(?string $input, string $output_format = 'html', string $encoding = 'UTF-8'): string {
+    $data = ['input' => $input, 'output_format' => $output_format, 'encoding' => $encoding];
+    return Modules::run('string_service/out', $data);
 }
 
 /**
@@ -117,15 +151,8 @@ function out(string $input, string $encoding = 'UTF-8', string $output_format = 
  * @return string The randomly generated string.
  */
 function make_rand_str(int $length = 32, bool $uppercase = false): string {
-    $characters = '23456789abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ';
-    $charactersLength = strlen($characters);
-    $randomString = '';
-    for ($i = 0; $i < $length; $i++) {
-        $randomByte = random_bytes(1);
-        $randomInt = ord($randomByte) % $charactersLength;
-        $randomString .= $characters[$randomInt];
-    }
-    return $uppercase ? strtoupper($randomString) : $randomString;
+    $data = ['length' => $length, 'uppercase' => $uppercase];
+    return Modules::run('string_service/make_rand_str', $data);
 }
 
 /**
@@ -143,15 +170,8 @@ function make_rand_str(int $length = 32, bool $uppercase = false): string {
  * @return string The modified HTML content.
  */
 function replace_html_tags(string $content, array $specifications): string {
-    $opening_string_before = $specifications['opening_string_before'];
-    $close_string_before = $specifications['close_string_before'];
-    $opening_string_after = $specifications['opening_string_after'];
-    $close_string_after = $specifications['close_string_after'];
-
-    $pattern = '/' . preg_quote($opening_string_before, '/') . '(.*?)' . preg_quote($close_string_before, '/') . '/';
-    $replacement = $opening_string_after . '$1' . $close_string_after;
-
-    return preg_replace($pattern, $replacement, $content);
+    $data = ['content' => $content, 'specifications' => $specifications];
+    return Modules::run('string_service/replace_html_tags', $data);
 }
 
 /**
@@ -163,6 +183,40 @@ function replace_html_tags(string $content, array $specifications): string {
  * @return string The HTML content with specified code sections removed.
  */
 function remove_html_code(string $content, string $opening_pattern, string $closing_pattern): string {
-    $pattern = '/(' . preg_quote($opening_pattern, '/') . ')(.*?)(\s*?' . preg_quote($closing_pattern, '/') . ')/is';
-    return preg_replace($pattern, '', $content);
+    $data = ['content' => $content, 'opening_pattern' => $opening_pattern, 'closing_pattern' => $closing_pattern];
+    return Modules::run('string_service/remove_html_code', $data);
+}
+
+/**
+ * Filter and sanitize a string.
+ *
+ * @param string $str The input string to be filtered and sanitized.
+ * @param string[] $allowed_tags An optional array of allowed HTML tags (default is an empty array).
+ * @return string The filtered and sanitized string.
+ */
+function filter_str(string $str, array $allowed_tags = []): string {
+    $data = ['str' => $str, 'allowed_tags' => $allowed_tags];
+    return Modules::run('string_service/filter_str', $data);
+}
+
+/**
+ * Alias for filter_str function for backward compatibility.
+ * @deprecated This function is deprecated and will be removed from the Trongate framework on June 3, 2026.
+ * Developers are encouraged to globally replace instances of 'filter_string(' with 'filter_str(' throughout their site or application.
+ */
+function filter_string(string $string, array $allowed_tags = []): string {
+    $data = ['string' => $string, 'allowed_tags' => $allowed_tags];
+    return Modules::run('string_service/filter_string', $data);
+}
+
+/**
+ * Filter and sanitize a name.
+ *
+ * @param string $name The input name to be filtered and sanitized.
+ * @param string[] $allowed_chars An optional array of allowed characters.
+ * @return string The filtered and sanitized name.
+ */
+function filter_name(string $name, array $allowed_chars = []) {
+    $data = ['name' => $name, 'allowed_chars' => $allowed_chars];
+    return Modules::run('string_service/filter_name', $data);
 }

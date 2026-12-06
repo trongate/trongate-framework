@@ -1,31 +1,46 @@
 <h1><?= $headline ?></h1>
-<?= validation_errors('<div class="error">', "</div>") ?>
-<?php
-echo form_open($form_location);
-$input_attr['placeholder'] = 'Enter username here';
-$input_attr['autocomplete'] = 'off';
-echo form_label('Username');
-echo form_input('username', $username, $input_attr);
-$input_attr['placeholder'] = str_replace('username', 'password', $input_attr['placeholder']);
-echo form_label('Password');
-echo form_password('password', '', $input_attr);
-$input_attr['placeholder'] = str_replace('Enter', 'Repeat', $input_attr['placeholder']);
-echo form_label('Repeat Password');
-echo form_password('repeat_password', '', $input_attr);
-echo form_submit('submit', 'Submit');
+<?= validation_errors() ?>
+<div class="card">
+    <div class="card-heading">
+        Administrator Details
+    </div>
+    <div class="card-body">
+        <?php
+        if ($update_id > 0) {
+            echo '<p class="text-right">'.anchor($update_password_url, 'Update Password', ['class' => 'button alt']).'</p>';
+        }
 
-if ((is_numeric(segment(3))) && (segment(3) !== $my_admin_id)) {
-	$delete_attr['class'] = 'button danger float-right-lg';
-	$delete_attr['onclick'] = 'confDelete()';
-	echo form_button('submit', 'Delete', $delete_attr);
-}
+        echo form_open($form_location);
 
-$cancel_btn_attr['class'] = 'alt';
-echo form_submit('submit', 'Cancel', $cancel_btn_attr);
-echo form_close();
-?>
-<script>
-	function confDelete() {
-		window.location.href = "<?= $conf_delete_url ?>";
-	}
-</script>
+        echo form_label('Username');
+        $username_attr = [
+            'placeholder' => 'Enter Username',
+            'required'  => true,
+            'minlength' => 2,
+            'maxlength' => 50,
+            'autocomplete' => 'off'
+        ];
+        echo form_input('username', $username, $username_attr);
+
+        echo form_label('Email Address');
+        $email_attr = [
+            'placeholder' => 'Enter Email Address',
+            'maxlength' => 255,
+            'autocomplete' => 'off'
+        ];
+        echo form_email('email', $email, $email_attr);
+
+        echo '<label>';
+        echo form_checkbox('active', 1, $active);
+        echo ' Active';
+        echo '</label>';
+
+        echo '<div class="text-center">';
+        echo anchor($cancel_url, 'Cancel', ['class' => 'button alt']);
+        echo form_submit('submit', 'Submit');
+        echo '</div>';
+
+        echo form_close();
+        ?>
+    </div>
+</div>
