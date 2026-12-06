@@ -153,7 +153,11 @@ if (defined('INTERCEPTORS') && is_array(INTERCEPTORS)) {
         }
 
         if (!Stateless::is_stateless($class, $method) && session_status() === PHP_SESSION_NONE) {
-            session_start();
+            if (method_exists($class, '_start_session')) {
+                $class::_start_session($method);
+            } else {
+                session_start();
+            }
         }
 
         $instance = new $class($module);

@@ -136,7 +136,7 @@ class Core {
         require_once $controller_path;
 
         if (!Stateless::is_stateless($controller_class, $method)) {
-            $this->start_session();
+            $this->start_session($controller_class, $method);
         }
 
         $controller = new $controller_class($module);
@@ -210,7 +210,7 @@ class Core {
         }
 
         if (!Stateless::is_stateless_method($controller_class, $method)) {
-            $this->start_session();
+            $this->start_session($controller_class, $this->current_method);
         }
 
         $controller_instance = new $controller_class($this->current_module);
@@ -218,14 +218,26 @@ class Core {
     }
 
     /**
-     * Start a PHP session if one is not already active.
+     * Start a PHP session for a controller if one is not already active.
      *
+     * Delegates to the controller's static _start_session() hook when defined
+     * (inherited from Trongate by default), passing the target method name.
+     *
+     * @param string|null $controller_class Controller class name, or null for default session_start().
+     * @param string $method Target method name being dispatched.
      * @return void
      */
-    private function start_session(): void {
-        if (session_status() === PHP_SESSION_NONE) {
-            session_start();
+    private function start_session(?string $controller_class = null, string $method = ''): void {
+        if (session_status() !== PHP_SESSION_NONE) {
+            return;
         }
+
+        if ($controller_class !== null && method_exists($controller_class, '_start_session')) {
+            $controller_class::_start_session($method);
+            return;
+        }
+
+        session_start();
     }
 
     /**
