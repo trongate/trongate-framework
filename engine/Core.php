@@ -24,12 +24,13 @@ class Core {
     protected $current_module = DEFAULT_MODULE;
     protected $current_controller;
     protected $current_method = DEFAULT_METHOD;
+    protected ?\ReflectionMethod $current_method_reflection = null;
 
     /**
-     * Reflection of the resolved controller method, or null when the route
-     * resolves to the ERROR_404 handler.
+     * True when the route fell back to the ERROR_404 handler. The 404 status is
+     * sent after INTERCEPTORS run, exactly as before routes were resolved early.
      */
-    private ?\ReflectionMethod $method_reflection = null;
+    private bool $serving_error_page = false;
 
     /**
      * Constructor for the Core class.
@@ -56,26 +57,19 @@ class Core {
      * and strictly blocks underscore methods from URL access.
      *
      * The route is resolved before INTERCEPTORS run, so the session decision is
-     * made once, for the controller and method that will actually be dispatched.
+     * made once, for the controller and method that will actually be dispatched:
+     * the requested one, or the ERROR_404 handler.
      */
     private function serve_controller(): void {
         $controller_path = $this->resolve_route();
 
-        if ($controller_path === null) {
-            [$handler_class, $handler_method] = $this->load_error_handler();
-            Trongate_session::set_target($handler_class, $handler_method);
-        } else {
-            Trongate_session::set_target($this->current_controller, $this->current_method);
-        }
-
+        Trongate_session::set_target($this->current_controller, $this->current_method);
         Trongate_session::start_for_target();
         $this->run_interceptors();
 
-        if ($controller_path === null) {
-            $this->draw_error_page();
-        }
-
-        if (strtolower(ENV) === 'dev') {
+        if ($this->serving_error_page) {
+            http_response_code(404);
+        } elseif (strtolower(ENV) === 'dev') {
             $this->attempt_sql_transfer($controller_path);
         }
 
@@ -85,12 +79,14 @@ class Core {
     /**
      * Resolve the module, controller and method for this request.
      *
-     * Loads the controller file and checks that the method exists and is public,
-     * without producing any output, so it can run before INTERCEPTORS.
+     * Loads the controller file and checks that the method exists and is public.
+     * Anything that can't be dispatched falls back to the ERROR_404 handler, which
+     * becomes the current route. Nothing is output here, so this can run before
+     * INTERCEPTORS; the 404 status is sent in serve_controller().
      *
-     * @return string|null The controller path, or null if the request should get the ERROR_404 page.
+     * @return string The path to the controller file that will be dispatched
      */
-    private function resolve_route(): ?string {
+    private function resolve_route(): string {
         $segments = SEGMENTS;
 
         // Parse and sanitize module from segments
@@ -108,19 +104,19 @@ class Core {
 
             // Security: Explicitly block methods starting with _ from URL access
             if (str_starts_with($this->current_method, '_')) {
-                return null;
+                return $this->route_to_error_handler();
             }
         }
 
         $controller_path = $this->get_controller_path();
-        if ($controller_path === null) {
-            return null;
+        if ($this->serving_error_page) {
+            return $controller_path;
         }
 
         require_once $controller_path;
 
         if (!method_exists($this->current_controller, $this->current_method)) {
-            return null;
+            return $this->route_to_error_handler();
         }
 
         // Private and protected methods can never be invoked via the URL.
@@ -129,27 +125,33 @@ class Core {
         // underscore shortcut above.
         $method = new \ReflectionMethod($this->current_controller, $this->current_method);
         if (!$method->isPublic()) {
-            return null;
+            return $this->route_to_error_handler();
         }
 
-        $this->method_reflection = $method;
+        $this->current_method_reflection = $method;
         return $controller_path;
     }
 
     /**
-     * Get the correct controller path, handling child modules.
+     * Get the correct controller path, handling child modules and 404 fallbacks.
      *
-     * @return string|null The path to the controller file, or null if none exists
+     * @return string The path to the controller file
      */
-    private function get_controller_path(): ?string {
+    private function get_controller_path(): string {
         $controller_path = '../modules/' . $this->current_module . '/' . $this->current_controller . '.php';
 
         if (file_exists($controller_path)) {
             return $controller_path;
         }
 
-        // Try child controller (null when all options are exhausted)
-        return $this->try_child_controller();
+        // Try child controller
+        $child_path = $this->try_child_controller();
+        if ($child_path !== null) {
+            return $child_path;
+        }
+
+        // All options exhausted
+        return $this->route_to_error_handler();
     }
 
     /**
@@ -176,35 +178,26 @@ class Core {
     }
 
     /**
-     * Load the controller for the ERROR_404 handler defined in config.
+     * Point the current route at the ERROR_404 handler defined in config.
      *
-     * @return array{0: string, 1: string, 2: string} Controller class, method and module name.
+     * The handler then goes through the same session decision, INTERCEPTORS
+     * and invocation as any other route.
+     *
+     * @return string The path to the handler's controller file
      */
-    private function load_error_handler(): array {
+    private function route_to_error_handler(): string {
         list($module, $method) = explode('/', ERROR_404);
+        $controller_path = '../modules/' . $module . '/' . ucfirst($module) . '.php';
 
-        require_once '../modules/' . $module . '/' . ucfirst($module) . '.php';
+        require_once $controller_path;
 
-        return [ucfirst($module), $method, $module];
-    }
+        $this->serving_error_page = true;
+        $this->current_module = $module;
+        $this->current_controller = ucfirst($module);
+        $this->current_method = $method;
+        $this->current_method_reflection = new \ReflectionMethod($this->current_controller, $method);
 
-    /**
-     * Draw an error page for a given HTTP response code.
-     * Loads the error handler defined in ERROR_404 config.
-     *
-     * The session decision for the handler was already made in serve_controller().
-     *
-     * @param int $http_response_code The HTTP response code to send
-     * @return void
-     */
-    private function draw_error_page(int $http_response_code = 404): void {
-        http_response_code($http_response_code);
-
-        list($controller_class, $method, $module) = $this->load_error_handler();
-
-        $controller = new $controller_class($module);
-        $controller->$method();
-        die();
+        return $controller_path;
     }
 
     /**
@@ -230,13 +223,13 @@ class Core {
      * PERFORMANCE:
      * Near-zero overhead - direct instantiation and method invocation, plus one
      * required-parameter count on the ReflectionMethod that resolve_route() has
-     * already built. No exception handling on the normal execution path.
+     * already built (for the ERROR_404 handler too). No exception handling on the normal execution path.
      * 
      * @return void
      */
     private function invoke_controller_method(): void {
         $controller_class = $this->current_controller;
-        $method = $this->method_reflection;
+        $method = $this->current_method_reflection;
 
         // A public method that requires arguments can never be reached from a URL,
         // because the dispatcher supplies none. This is decided here, from the method
