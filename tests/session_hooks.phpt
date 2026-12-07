@@ -1,10 +1,11 @@
 --TEST--
-_start_session() overrides and INTERCEPTORS: which hook starts the session, and when #[Stateless] is honoured
+One session decision per request: the target controller's _start_session() always applies, and INTERCEPTORS can't defeat #[Trongate_stateless] unless they ask for a session explicitly
 --FILE--
 <?php
 require __DIR__ . '/support/session_harness.php';
 
 $log = '$GLOBALS[\'tg_hook_log\'][] = ';
+$status = '(session_status() === PHP_SESSION_ACTIVE ? \'ACTIVE\' : \'NONE\')';
 
 $fixtures = [
     // Stateful controller with an override: renames the session, and uses
@@ -23,11 +24,21 @@ class Hooked extends Trongate {
     }
     public function index(): void { echo 'hooked/index'; }
     public function poll(): void { echo 'hooked/poll'; }
-    #[Stateless]
+    #[Trongate_stateless]
     public function feed(): void { echo 'hooked/feed'; }
 }
 PHP,
-    // Stateful interceptor with its own override.
+    'modules/hooked/css/site.css' => "body { color: black; }\n",
+    // Stateless controller without an override.
+    'modules/stateless_api/Stateless_api.php' => <<<PHP
+<?php
+#[Trongate_stateless]
+class Stateless_api extends Trongate {
+    public function index(): void { echo 'stateless_api/index'; }
+}
+PHP,
+    // Interceptor that only reads the session if there is one. Its own
+    // override must never run: the target controller decides.
     'modules/guard/Guard.php' => <<<PHP
 <?php
 class Guard extends Trongate {
@@ -36,28 +47,17 @@ class Guard extends Trongate {
         session_name('GUARD');
         session_start();
     }
-    public function check(): void { {$log}'Guard::check'; }
+    public function check(): void { {$log}'Guard::check session=' . {$status}; }
 }
 PHP,
-    // Class-level stateless interceptor: its hook must never run.
-    'modules/quiet_guard/Quiet_guard.php' => <<<PHP
+    // Interceptor that needs a session, so it asks for one explicitly.
+    'modules/auth_guard/Auth_guard.php' => <<<PHP
 <?php
-#[Stateless]
-class Quiet_guard extends Trongate {
-    public static function _start_session(string \$method): void {
-        {$log}"Quiet_guard::_start_session(\$method)";
-        session_start();
+class Auth_guard extends Trongate {
+    public function check(): void {
+        {$log}'Auth_guard::check session=' . {$status};
+        Trongate_session::start();
     }
-    public function check(): void { {$log}'Quiet_guard::check'; }
-}
-PHP,
-    // Method-level stateless interceptor: check() is stateless, audit() is not.
-    'modules/mixed_guard/Mixed_guard.php' => <<<PHP
-<?php
-class Mixed_guard extends Trongate {
-    #[Stateless]
-    public function check(): void { {$log}'Mixed_guard::check'; }
-    public function audit(): void { {$log}'Mixed_guard::audit'; }
 }
 PHP,
 ];
@@ -65,17 +65,21 @@ PHP,
 $app = tg_make_app(dirname(__DIR__), $fixtures);
 
 $cases = [
-    // _start_session() overrides
+    // _start_session() overrides, no interceptors
     ['/hooked', []],
     ['/hooked/poll', []],
     ['/hooked/feed', []],
-    // INTERCEPTORS
-    ['/api', ['guard' => 'check']],
+    // An interceptor that doesn't ask for a session
+    ['/stateless_api', ['guard' => 'check']],
     ['/hooked', ['guard' => 'check']],
-    ['/api', ['quiet_guard' => 'check']],
-    ['/hooked', ['quiet_guard' => 'check']],
-    ['/api', ['mixed_guard' => 'check']],
-    ['/api', ['mixed_guard' => 'audit']],
+    ['/hooked/feed', ['guard' => 'check']],
+    // An interceptor that asks for a session explicitly
+    ['/stateless_api', ['auth_guard' => 'check']],
+    ['/hooked/feed', ['auth_guard' => 'check']],
+    ['/hooked', ['auth_guard' => 'check']],
+    // Asset requests still run interceptors, with no automatic session
+    ['/hooked_module/css/site.css', ['guard' => 'check']],
+    ['/hooked_module/css/site.css', ['auth_guard' => 'check']],
 ];
 
 try {
@@ -93,7 +97,7 @@ try {
             $res['session_name'],
             $res['session_files'],
             implode(', ', $res['log']),
-            str_starts_with($res['body'], '{') ? 'json' : $res['body']
+            str_contains($res['body'], 'color: black') ? 'site.css' : $res['body']
         );
     }
 } finally {
@@ -104,9 +108,11 @@ try {
 /hooked => session=ACTIVE id=yes name=HOOKED files=1 log=[Hooked::_start_session(index)] body=hooked/index
 /hooked/poll => session=NONE id=yes name=HOOKED files=1 log=[Hooked::_start_session(poll)] body=hooked/poll
 /hooked/feed => session=NONE id=no name=PHPSESSID files=0 log=[] body=hooked/feed
-/api +guard/check => session=ACTIVE id=yes name=GUARD files=1 log=[Guard::_start_session(check), Guard::check] body=json
-/hooked +guard/check => session=ACTIVE id=yes name=GUARD files=1 log=[Guard::_start_session(check), Guard::check] body=hooked/index
-/api +quiet_guard/check => session=NONE id=no name=PHPSESSID files=0 log=[Quiet_guard::check] body=json
-/hooked +quiet_guard/check => session=ACTIVE id=yes name=HOOKED files=1 log=[Quiet_guard::check, Hooked::_start_session(index)] body=hooked/index
-/api +mixed_guard/check => session=NONE id=no name=PHPSESSID files=0 log=[Mixed_guard::check] body=json
-/api +mixed_guard/audit => session=ACTIVE id=yes name=PHPSESSID files=1 log=[Mixed_guard::audit] body=json
+/stateless_api +guard/check => session=NONE id=no name=PHPSESSID files=0 log=[Guard::check session=NONE] body=stateless_api/index
+/hooked +guard/check => session=ACTIVE id=yes name=HOOKED files=1 log=[Hooked::_start_session(index), Guard::check session=ACTIVE] body=hooked/index
+/hooked/feed +guard/check => session=NONE id=no name=PHPSESSID files=0 log=[Guard::check session=NONE] body=hooked/feed
+/stateless_api +auth_guard/check => session=ACTIVE id=yes name=PHPSESSID files=1 log=[Auth_guard::check session=NONE] body=stateless_api/index
+/hooked/feed +auth_guard/check => session=ACTIVE id=yes name=HOOKED files=1 log=[Auth_guard::check session=NONE, Hooked::_start_session(feed)] body=hooked/feed
+/hooked +auth_guard/check => session=ACTIVE id=yes name=HOOKED files=1 log=[Hooked::_start_session(index), Auth_guard::check session=ACTIVE] body=hooked/index
+/hooked_module/css/site.css +guard/check => session=NONE id=no name=PHPSESSID files=0 log=[Guard::check session=NONE] body=site.css
+/hooked_module/css/site.css +auth_guard/check => session=ACTIVE id=yes name=PHPSESSID files=1 log=[Auth_guard::check session=NONE] body=site.css

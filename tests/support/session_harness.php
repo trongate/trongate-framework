@@ -75,7 +75,7 @@ function tg_remove_dir(string $dir): void {
  * @param string $public_dir Path to the app's public/ directory.
  * @param string $uri Request URI, e.g. '/welcome'.
  * @param array $interceptors Value for the INTERCEPTORS constant (module => method), or [] for none.
- * @return array session_status, has_session_id, session_name, log, body, session_files.
+ * @return array session_status, has_session_id, session_name, http_code (false if never set), log, body, session_files.
  */
 function tg_dispatch(string $public_dir, string $uri, array $interceptors = []): array {
     $save_path = sys_get_temp_dir() . '/trongate_phpt_sess_' . bin2hex(random_bytes(8));
@@ -103,6 +103,7 @@ register_shutdown_function(function () {
         'session_status' => session_status(),
         'has_session_id' => session_id() !== '',
         'session_name' => session_name(),
+        'http_code' => http_response_code(),
         'log' => $GLOBALS['tg_hook_log'],
         'body' => $body,
     ];
