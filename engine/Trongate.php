@@ -34,13 +34,17 @@ class Trongate {
     /**
      * Start the PHP session for this controller.
      *
-     * Called statically before controller instantiation whenever the dispatched
-     * controller and method are not marked #[Stateless]. Override this method in
-     * a module controller to customize session options, cookie parameters, or
-     * save handlers. Overrides must keep the $method parameter so PHP accepts
-     * the signature, even when they don't use it.
+     * Called statically by Trongate_session whenever a session is started for
+     * a request that dispatches to this controller: automatically before
+     * INTERCEPTORS run (unless the target is marked #[Trongate_stateless]), or
+     * when anything calls Trongate_session::start(). Never called for other
+     * controllers, so interceptors can't override it.
      *
-     * @param string $method The controller (or interceptor) method about to run,
+     * Override this method in a module controller to customize session options,
+     * cookie parameters, or save handlers. Overrides must keep the $method
+     * parameter so PHP accepts the signature, even when they don't use it.
+     *
+     * @param string $method The controller method this request dispatches to,
      *                       for per-action session behaviour such as read_and_close.
      * @return void
      */

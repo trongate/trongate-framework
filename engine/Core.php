@@ -1,6 +1,4 @@
 <?php
-require_once __DIR__ . '/Attributes/Stateless.php';
-
 /**
  * Core Framework Dispatcher
  * 
@@ -11,12 +9,27 @@ require_once __DIR__ . '/Attributes/Stateless.php';
  * 
  * Supports complex module structures including parent/child modules (e.g., cars-accessories).
  * Instantiated on every request immediately after framework bootstrap.
+ *
+ * REQUEST LIFECYCLE (controller requests):
+ * 1. Resolve the route: module, controller, method, or the ERROR_404 handler.
+ * 2. Make the session decision once, through Trongate_session, for that target.
+ * 3. Run INTERCEPTORS. They see the session the route asked for, and can call
+ *    Trongate_session::start() if they need one on a stateless route.
+ * 4. Dispatch: error page, dev-mode SQL transfer, or the controller method.
+ *
+ * Asset requests run INTERCEPTORS but never start a session automatically.
  */
 class Core {
 
     protected $current_module = DEFAULT_MODULE;
     protected $current_controller;
     protected $current_method = DEFAULT_METHOD;
+
+    /**
+     * Reflection of the resolved controller method, or null when the route
+     * resolves to the ERROR_404 handler.
+     */
+    private ?\ReflectionMethod $method_reflection = null;
 
     /**
      * Constructor for the Core class.
@@ -27,10 +40,12 @@ class Core {
         $this->current_controller = ucfirst($this->current_module);
 
         if (strpos(ASSUMED_URL, '/vendor/')) {
+            $this->run_interceptors();
             $this->serve_vendor_asset();
         } elseif (strpos(ASSUMED_URL, MODULE_ASSETS_TRIGGER) === false) {
             $this->serve_controller();
         } else {
+            $this->run_interceptors();
             $this->serve_module_asset();
         }
     }
@@ -39,8 +54,43 @@ class Core {
      * Serve controller class.
      * Optimized for Trongate v2: Handles query params, dev-mode SQL transfers, 
      * and strictly blocks underscore methods from URL access.
+     *
+     * The route is resolved before INTERCEPTORS run, so the session decision is
+     * made once, for the controller and method that will actually be dispatched.
      */
     private function serve_controller(): void {
+        $controller_path = $this->resolve_route();
+
+        if ($controller_path === null) {
+            [$handler_class, $handler_method] = $this->load_error_handler();
+            Trongate_session::set_target($handler_class, $handler_method);
+        } else {
+            Trongate_session::set_target($this->current_controller, $this->current_method);
+        }
+
+        Trongate_session::start_for_target();
+        $this->run_interceptors();
+
+        if ($controller_path === null) {
+            $this->draw_error_page();
+        }
+
+        if (strtolower(ENV) === 'dev') {
+            $this->attempt_sql_transfer($controller_path);
+        }
+
+        $this->invoke_controller_method();
+    }
+
+    /**
+     * Resolve the module, controller and method for this request.
+     *
+     * Loads the controller file and checks that the method exists and is public,
+     * without producing any output, so it can run before INTERCEPTORS.
+     *
+     * @return string|null The controller path, or null if the request should get the ERROR_404 page.
+     */
+    private function resolve_route(): ?string {
         $segments = SEGMENTS;
 
         // Parse and sanitize module from segments
@@ -58,40 +108,48 @@ class Core {
 
             // Security: Explicitly block methods starting with _ from URL access
             if (str_starts_with($this->current_method, '_')) {
-                $this->draw_error_page();
+                return null;
             }
         }
 
         $controller_path = $this->get_controller_path();
-        require_once $controller_path;
-
-        if (strtolower(ENV) === 'dev') {
-            $this->attempt_sql_transfer($controller_path);
+        if ($controller_path === null) {
+            return null;
         }
 
-        $this->invoke_controller_method();
+        require_once $controller_path;
+
+        if (!method_exists($this->current_controller, $this->current_method)) {
+            return null;
+        }
+
+        // Private and protected methods can never be invoked via the URL.
+        // Only public methods are reachable from the dispatcher — anything
+        // else is treated as a non-existent page (404), exactly like the
+        // underscore shortcut above.
+        $method = new \ReflectionMethod($this->current_controller, $this->current_method);
+        if (!$method->isPublic()) {
+            return null;
+        }
+
+        $this->method_reflection = $method;
+        return $controller_path;
     }
 
     /**
-     * Get the correct controller path, handling child modules and 404 fallbacks.
+     * Get the correct controller path, handling child modules.
      *
-     * @return string The path to the controller file
+     * @return string|null The path to the controller file, or null if none exists
      */
-    private function get_controller_path(): string {
+    private function get_controller_path(): ?string {
         $controller_path = '../modules/' . $this->current_module . '/' . $this->current_controller . '.php';
 
         if (file_exists($controller_path)) {
             return $controller_path;
         }
 
-        // Try child controller
-        $child_path = $this->try_child_controller();
-        if ($child_path !== null) {
-            return $child_path;
-        }
-
-        // All options exhausted
-        $this->draw_error_page();
+        // Try child controller (null when all options are exhausted)
+        return $this->try_child_controller();
     }
 
     /**
@@ -118,8 +176,23 @@ class Core {
     }
 
     /**
+     * Load the controller for the ERROR_404 handler defined in config.
+     *
+     * @return array{0: string, 1: string, 2: string} Controller class, method and module name.
+     */
+    private function load_error_handler(): array {
+        list($module, $method) = explode('/', ERROR_404);
+
+        require_once '../modules/' . $module . '/' . ucfirst($module) . '.php';
+
+        return [ucfirst($module), $method, $module];
+    }
+
+    /**
      * Draw an error page for a given HTTP response code.
      * Loads the error handler defined in ERROR_404 config.
+     *
+     * The session decision for the handler was already made in serve_controller().
      *
      * @param int $http_response_code The HTTP response code to send
      * @return void
@@ -127,17 +200,7 @@ class Core {
     private function draw_error_page(int $http_response_code = 404): void {
         http_response_code($http_response_code);
 
-        $handler_parts = explode('/', ERROR_404);
-        list($module, $method) = $handler_parts;
-
-        $controller_path = '../modules/' . $module . '/' . ucfirst($module) . '.php';
-        $controller_class = ucfirst($module);
-
-        require_once $controller_path;
-
-        if (!Stateless::is_stateless($controller_class, $method)) {
-            $this->start_session($controller_class, $method);
-        }
+        list($controller_class, $method, $module) = $this->load_error_handler();
 
         $controller = new $controller_class($module);
         $controller->$method();
@@ -147,17 +210,16 @@ class Core {
     /**
      * Invoke the target controller method.
      * 
-     * Validates method visibility and required parameters via reflection, starts
-     * a PHP session unless the controller class or method carries #[Stateless],
-     * instantiates the controller class with the module name, and executes the
-     * requested method. If the method requires arguments that the framework
-     * does not provide, a 403 response is returned matching block_url() behavior.
+     * Checks required parameters via reflection, instantiates the controller class
+     * with the module name, and executes the requested method. If the method requires
+     * arguments that the framework does not provide, a 403 response is returned
+     * matching block_url() behavior.
      * 
      * ARCHITECTURE:
      * Controllers extending Trongate receive the module name via constructor parameter.
      * They must call parent::__construct($module_name) to initialize framework features.
-     * Session startup happens before instantiation so controller constructors can
-     * still read $_SESSION on stateful routes.
+     * Any session was started in serve_controller(), before instantiation, so
+     * controller constructors can still read $_SESSION on stateful routes.
      * 
      * V2 AND METHOD ARGUMENTS:
      * URL segments are no longer passed as method arguments, so a public method that
@@ -167,29 +229,14 @@ class Core {
      * 
      * PERFORMANCE:
      * Near-zero overhead - direct instantiation and method invocation, plus one
-     * required-parameter count and attribute check on the ReflectionMethod that
-     * the visibility check has already built. No exception handling on the normal
-     * execution path.
+     * required-parameter count on the ReflectionMethod that resolve_route() has
+     * already built. No exception handling on the normal execution path.
      * 
      * @return void
      */
     private function invoke_controller_method(): void {
         $controller_class = $this->current_controller;
-
-        if (!method_exists($controller_class, $this->current_method)) {
-            $this->draw_error_page();
-            return;
-        }
-
-        // Private and protected methods can never be invoked via the URL.
-        // Only public methods are reachable from the dispatcher — anything
-        // else is treated as a non-existent page (404), exactly like the
-        // underscore shortcut handled in serve_controller().
-        $method = new \ReflectionMethod($controller_class, $this->current_method);
-        if (!$method->isPublic()) {
-            $this->draw_error_page();
-            return;
-        }
+        $method = $this->method_reflection;
 
         // A public method that requires arguments can never be reached from a URL,
         // because the dispatcher supplies none. This is decided here, from the method
@@ -209,35 +256,46 @@ class Core {
             }
         }
 
-        if (!Stateless::is_stateless_method($controller_class, $method)) {
-            $this->start_session($controller_class, $this->current_method);
-        }
-
         $controller_instance = new $controller_class($this->current_module);
         $controller_instance->{$this->current_method}();
     }
 
     /**
-     * Start a PHP session for a controller if one is not already active.
+     * Run the INTERCEPTORS defined in config, in order.
      *
-     * Delegates to the controller's static _start_session() hook when defined
-     * (inherited from Trongate by default), passing the target method name.
+     * Interceptors never start a session themselves: the session decision was
+     * already made for the target route. One that needs a session on a stateless
+     * route (or on an asset request) calls Trongate_session::start().
      *
-     * @param string|null $controller_class Controller class name, or null for default session_start().
-     * @param string $method Target method name being dispatched.
      * @return void
      */
-    private function start_session(?string $controller_class = null, string $method = ''): void {
-        if (session_status() !== PHP_SESSION_NONE) {
+    private function run_interceptors(): void {
+        if (!defined('INTERCEPTORS') || !is_array(INTERCEPTORS)) {
             return;
         }
 
-        if ($controller_class !== null && method_exists($controller_class, '_start_session')) {
-            $controller_class::_start_session($method);
-            return;
-        }
+        foreach (INTERCEPTORS as $module => $method) {
+            $controller_path = APPPATH . "modules/{$module}/" . ucfirst($module) . '.php';
 
-        session_start();
+            if (!is_file($controller_path)) {
+                throw new RuntimeException("Interceptor controller not found: {$controller_path}");
+            }
+
+            require_once $controller_path;
+
+            $class = ucfirst($module);
+            if (!class_exists($class, false)) {
+                throw new RuntimeException("Interceptor class {$class} not defined");
+            }
+
+            $instance = new $class($module);
+
+            if (!is_callable([$instance, $method])) {
+                throw new RuntimeException("Interceptor method {$class}::{$method} is not callable");
+            }
+
+            $instance->{$method}();
+        }
     }
 
     /**
@@ -256,7 +314,7 @@ class Core {
         }
 
         if (count($files) > 0) {
-            $this->start_session();
+            Trongate_session::start();
             $_SESSION['tg_return_url'] = current_url();      // For redirecting back
             $_SESSION['tg_target_module'] = $this->current_module;  // For finding SQL files
             redirect('trongate_control');

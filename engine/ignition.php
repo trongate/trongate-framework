@@ -134,45 +134,10 @@ define('SEGMENTS', $data['segments']);
 define('ASSUMED_URL', $data['assumed_url']);
 
 // Helper files - Load after constants are defined
-require_once __DIR__ . '/Attributes/Stateless.php';
 require_once 'tg_helpers/flashdata_helper.php';
 require_once 'tg_helpers/form_helper.php';
 require_once 'tg_helpers/string_helper.php';
 require_once 'tg_helpers/url_helper.php';
 require_once 'tg_helpers/utilities_helper.php';
 
-/* --------------------------------------------------------------
- * Interceptor execution (early hooks)
- * -------------------------------------------------------------- */
-if (defined('INTERCEPTORS') && is_array(INTERCEPTORS)) {
-    foreach (INTERCEPTORS as $module => $method) {
-        $controller_path = APPPATH . "modules/{$module}/" . ucfirst($module) . '.php';
-
-        if (!is_file($controller_path)) {
-            throw new RuntimeException("Interceptor controller not found: {$controller_path}");
-        }
-
-        require_once $controller_path;
-
-        $class = ucfirst($module);
-        if (!class_exists($class, false)) {
-            throw new RuntimeException("Interceptor class {$class} not defined");
-        }
-
-        if (!Stateless::is_stateless($class, $method) && session_status() === PHP_SESSION_NONE) {
-            if (method_exists($class, '_start_session')) {
-                $class::_start_session($method);
-            } else {
-                session_start();
-            }
-        }
-
-        $instance = new $class($module);
-
-        if (!is_callable([$instance, $method])) {
-            throw new RuntimeException("Interceptor method {$class}::{$method} is not callable");
-        }
-
-        $instance->{$method}();
-    }
-}
+// INTERCEPTORS run from Core, after the route is resolved (see Core::serve_controller()).
