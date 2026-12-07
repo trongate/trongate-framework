@@ -11,7 +11,7 @@
  * Instantiated on every request immediately after framework bootstrap.
  *
  * REQUEST LIFECYCLE (controller requests):
- * 1. Resolve the route: module, controller, method, or the ERROR_404 handler.
+ * 1. Resolve the route: module, controller, method, or the ERROR_404 route.
  * 2. Make the session decision once, through Trongate_session, for that target.
  * 3. Run INTERCEPTORS. They see the session the route asked for, and can call
  *    Trongate_session::start() if they need one on a stateless route.
@@ -27,7 +27,7 @@ class Core {
     protected ?\ReflectionMethod $current_method_reflection = null;
 
     /**
-     * True when the route fell back to the ERROR_404 handler. The 404 status is
+     * True when the route fell back to the ERROR_404 route. The 404 status is
      * sent after INTERCEPTORS run, exactly as before routes were resolved early.
      */
     private bool $serving_error_page = false;
@@ -58,7 +58,7 @@ class Core {
      *
      * The route is resolved before INTERCEPTORS run, so the session decision is
      * made once, for the controller and method that will actually be dispatched:
-     * the requested one, or the ERROR_404 handler.
+     * the requested one, or the ERROR_404 route.
      */
     private function serve_controller(): void {
         $controller_path = $this->resolve_route();
@@ -80,7 +80,7 @@ class Core {
      * Resolve the module, controller and method for this request.
      *
      * Loads the controller file and checks that the method exists and is public.
-     * Anything that can't be dispatched falls back to the ERROR_404 handler, which
+     * Anything that can't be dispatched falls back to the ERROR_404 route, which
      * becomes the current route. Nothing is output here, so this can run before
      * INTERCEPTORS; the 404 status is sent in serve_controller().
      *
@@ -104,7 +104,7 @@ class Core {
 
             // Security: Explicitly block methods starting with _ from URL access
             if (str_starts_with($this->current_method, '_')) {
-                return $this->route_to_error_handler();
+                return $this->route_to_error_404();
             }
         }
 
@@ -116,7 +116,7 @@ class Core {
         require_once $controller_path;
 
         if (!method_exists($this->current_controller, $this->current_method)) {
-            return $this->route_to_error_handler();
+            return $this->route_to_error_404();
         }
 
         // Private and protected methods can never be invoked via the URL.
@@ -125,7 +125,7 @@ class Core {
         // underscore shortcut above.
         $method = new \ReflectionMethod($this->current_controller, $this->current_method);
         if (!$method->isPublic()) {
-            return $this->route_to_error_handler();
+            return $this->route_to_error_404();
         }
 
         $this->current_method_reflection = $method;
@@ -151,7 +151,7 @@ class Core {
         }
 
         // All options exhausted
-        return $this->route_to_error_handler();
+        return $this->route_to_error_404();
     }
 
     /**
@@ -178,14 +178,14 @@ class Core {
     }
 
     /**
-     * Point the current route at the ERROR_404 handler defined in config.
+     * Point the current route at the ERROR_404 route (module/method) defined in config.
      *
-     * The handler then goes through the same session decision, INTERCEPTORS
+     * Its controller then goes through the same session decision, INTERCEPTORS
      * and invocation as any other route.
      *
-     * @return string The path to the handler's controller file
+     * @return string The path to the ERROR_404 controller file
      */
-    private function route_to_error_handler(): string {
+    private function route_to_error_404(): string {
         list($module, $method) = explode('/', ERROR_404);
         $controller_path = '../modules/' . $module . '/' . ucfirst($module) . '.php';
 
@@ -223,7 +223,7 @@ class Core {
      * PERFORMANCE:
      * Near-zero overhead - direct instantiation and method invocation, plus one
      * required-parameter count on the ReflectionMethod that resolve_route() has
-     * already built (for the ERROR_404 handler too). No exception handling on the normal execution path.
+     * already built (for the ERROR_404 route too). No exception handling on the normal execution path.
      * 
      * @return void
      */

@@ -48,7 +48,7 @@ $cases = [
     '/stateless_api',
     '/stateless_api/ping',
     '/child_api',
-    '/stateless_api/missing',       // 404: the ERROR_404 handler decides
+    '/stateless_api/missing',       // 404: the ERROR_404 route decides
     '/hybrid_module/css/site.css',   // module asset
 ];
 
