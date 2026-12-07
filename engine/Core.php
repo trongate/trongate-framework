@@ -41,11 +41,13 @@ class Core {
         $this->current_controller = ucfirst($this->current_module);
 
         if (strpos(ASSUMED_URL, '/vendor/')) {
+            Trongate_session::set_target(null);
             $this->run_interceptors();
             $this->serve_vendor_asset();
         } elseif (strpos(ASSUMED_URL, MODULE_ASSETS_TRIGGER) === false) {
             $this->serve_controller();
         } else {
+            Trongate_session::set_target(null);
             $this->run_interceptors();
             $this->serve_module_asset();
         }

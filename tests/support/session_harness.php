@@ -72,14 +72,19 @@ function tg_remove_dir(string $dir): void {
  * Fixture code can append to $GLOBALS['tg_hook_log'] to record which hooks
  * and interceptors ran; the log is returned as 'log'.
  *
+ * Pass $options['save_path'] (from tg_make_session_dir()) and
+ * $options['cookies'] to send several requests that share one session.
+ *
  * @param string $public_dir Path to the app's public/ directory.
  * @param string $uri Request URI, e.g. '/welcome'.
  * @param array $interceptors Value for the INTERCEPTORS constant (module => method), or [] for none.
- * @return array session_status, has_session_id, session_name, http_code (false if never set), log, body, session_files.
+ * @param array $options Optional 'save_path' (a session directory the caller creates and removes)
+ *                       and 'cookies' (map of name => value put into $_COOKIE).
+ * @return array session_status, has_session_id, session_id, session_name, http_code (false if never set), log, body, session_files.
  */
-function tg_dispatch(string $public_dir, string $uri, array $interceptors = []): array {
-    $save_path = sys_get_temp_dir() . '/trongate_phpt_sess_' . bin2hex(random_bytes(8));
-    mkdir($save_path, 0700, true);
+function tg_dispatch(string $public_dir, string $uri, array $interceptors = [], array $options = []): array {
+    $own_save_path = !isset($options['save_path']);
+    $save_path = $own_save_path ? tg_make_session_dir() : $options['save_path'];
 
     // Results are reported from a shutdown function so they are still
     // captured when the dispatched code calls die().
@@ -93,6 +98,7 @@ $interceptors = json_decode($argv[3], true);
 if (!empty($interceptors)) {
     define('INTERCEPTORS', $interceptors);
 }
+$_COOKIE = json_decode($argv[4], true);
 $GLOBALS['tg_hook_log'] = [];
 register_shutdown_function(function () {
     $body = '';
@@ -102,6 +108,7 @@ register_shutdown_function(function () {
     $result = [
         'session_status' => session_status(),
         'has_session_id' => session_id() !== '',
+        'session_id' => session_id(),
         'session_name' => session_name(),
         'http_code' => http_response_code(),
         'log' => $GLOBALS['tg_hook_log'],
@@ -128,6 +135,7 @@ PHP;
         $public_dir,
         $uri,
         json_encode($interceptors),
+        json_encode((object) ($options['cookies'] ?? [])),
     ];
 
     try {
@@ -155,8 +163,24 @@ PHP;
 
         return $decoded;
     } finally {
-        tg_remove_dir($save_path);
+        if ($own_save_path) {
+            tg_remove_dir($save_path);
+        }
     }
+}
+
+/**
+ * Create an empty temporary session.save_path directory.
+ *
+ * Share it between tg_dispatch() calls to keep one session across requests;
+ * the caller removes it with tg_remove_dir().
+ *
+ * @return string The directory path.
+ */
+function tg_make_session_dir(): string {
+    $save_path = sys_get_temp_dir() . '/trongate_phpt_sess_' . bin2hex(random_bytes(8));
+    mkdir($save_path, 0700, true);
+    return $save_path;
 }
 
 /**
