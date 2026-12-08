@@ -1,6 +1,4 @@
 <?php
-session_start();
-
 // Config files
 require_once '../config/config.php';
 require_once '../config/custom_routing.php';
@@ -127,6 +125,73 @@ define('REQUEST_TYPE', $_SERVER['REQUEST_METHOD']);
 $data = get_segments();
 define('SEGMENTS', $data['segments']);
 define('ASSUMED_URL', $data['assumed_url']);
+
+/**
+ * Decide whether this request runs without a session.
+ *
+ * Asset requests never need one. Other requests are checked against the
+ * STATELESS_ROUTES config list, matching both the requested path and the
+ * routed module/method path (after custom routing), without the query string.
+ * An entry matches that path and everything below it, so 'chirps' covers every
+ * method on the chirps module and 'reports/feed' covers that one method.
+ * '*' matches any characters, including '/', so 'api/*' covers everything
+ * under api/.
+ *
+ * @return bool True if no session should be started.
+ */
+function is_stateless_request(): bool {
+    if (strpos(ASSUMED_URL, '/vendor/') || strpos(ASSUMED_URL, MODULE_ASSETS_TRIGGER) !== false) {
+        return true;
+    }
+
+    if (!defined('STATELESS_ROUTES') || empty(STATELESS_ROUTES)) {
+        return false;
+    }
+
+    // Requested path, relative to BASE_URL
+    $request_path = trim(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '', '/');
+    $base_path = trim(parse_url(BASE_URL, PHP_URL_PATH) ?: '', '/');
+    if ($base_path !== '' && strpos($request_path, $base_path) === 0) {
+        $request_path = trim(substr($request_path, strlen($base_path)), '/');
+    }
+
+    // Routed path, as Core will resolve it
+    $segments = array_slice(SEGMENTS, 1);
+    $last = count($segments) - 1;
+    if ($last >= 0) {
+        $segments[$last] = explode('?', $segments[$last])[0];
+    }
+    $segments[0] = ($segments[0] ?? '') !== '' ? $segments[0] : DEFAULT_MODULE;
+    $segments[1] = ($segments[1] ?? '') !== '' ? $segments[1] : DEFAULT_METHOD;
+    $routed_path = implode('/', $segments);
+
+    $paths = [strtolower($request_path), strtolower(rtrim($routed_path, '/'))];
+
+    foreach (STATELESS_ROUTES as $route) {
+        $route = strtolower(trim($route, '/'));
+        if ($route === '') {
+            continue;
+        }
+
+        if (strpos($route, '*') !== false) {
+            $regex = '#^' . str_replace('\\*', '.*', preg_quote($route, '#')) . '$#';
+        } else {
+            $regex = '#^' . preg_quote($route, '#') . '(/.*)?$#';
+        }
+
+        foreach ($paths as $path) {
+            if (preg_match($regex, $path)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+if (!is_stateless_request()) {
+    session_start();
+}
 
 // Helper files - Load after constants are defined
 require_once 'tg_helpers/flashdata_helper.php';
