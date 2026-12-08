@@ -12,6 +12,10 @@ define('ERROR_404', 'templates/error_404');
  * A module name covers every method on it ('chirps'), 'module/method' covers
  * one route ('reports/feed'), and '*' matches anything ('api/*').
  * Entries match the requested path and the routed module/method path.
- * Asset requests (vendor and module assets) never start a session.
+ * An entry that matches the requested path applies to whatever that URL
+ * routes to, so a later custom route under 'api/*' loses its session too:
+ * module entries are the safer default.
+ * Asset requests (vendor and module assets) start no session either, unless
+ * INTERCEPTORS are configured.
  */
 define('STATELESS_ROUTES', []);
