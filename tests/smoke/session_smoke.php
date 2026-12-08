@@ -9,15 +9,20 @@
  *
  * Usage: php tests/smoke/session_smoke.php [base-ref]   (default: origin/master)
  *
- * Exits 1 if any response contains a PHP error, otherwise 0. Differences are
- * printed, not failed: some are expected (that is the point of the change),
- * and you read them.
+ * Runs twice: once with INTERCEPTORS configured (an auth guard that denies
+ * a protected module asset without a logged-in session), once without.
+ *
+ * Exits 1 if any response contains a PHP error or a required behaviour
+ * (listed in $required) fails, otherwise 0. Other differences are printed,
+ * not failed: some are expected (that is the point of the change), and you
+ * read them.
  */
 
 $root = dirname(__DIR__, 2);
 $base_ref = $argv[1] ?? 'origin/master';
 
-$probe_guard_header = "header('X-Guard: ' . (session_status() === PHP_SESSION_ACTIVE ? 'session' : 'none') . ' uid=' . (\$_SESSION['uid'] ?? '-'));";
+$probe_guard_header = "header('X-Guard: ' . (session_status() === PHP_SESSION_ACTIVE ? 'session' : 'none') . ' uid=' . (\$_SESSION['uid'] ?? '-'));"
+    . " if (strpos(ASSUMED_URL, 'probe_state_module') !== false && !isset(\$_SESSION['uid'])) { http_response_code(403); die('denied'); }";
 $report = "echo static::class . '::' . __FUNCTION__ . ' session=' . (session_status() === PHP_SESSION_ACTIVE ? 'ACTIVE' : 'NONE');";
 
 $fixtures = [
@@ -38,6 +43,8 @@ class Probe_api extends Trongate {
 }
 PHP,
     'modules/probe_api/css/x.css' => "/* probe_api css */\n",
+    // Protected asset: the guard interceptor denies it without a logged-in session
+    'modules/probe_state/css/x.css' => "/* probe_state css */\n",
     // One method listed in STATELESS_ROUTES
     'modules/probe_hybrid/Probe_hybrid.php' => <<<PHP
 <?php
@@ -73,7 +80,7 @@ class Probe_ctor extends Trongate {
     public function index(): void { {$report} }
 }
 PHP,
-    // Interceptor that observes the session in a response header
+    // Interceptor: reports the session in a header, guards probe_state's assets
     'modules/probe_guard/Probe_guard.php' => <<<PHP
 <?php
 class Probe_guard extends Trongate {
@@ -83,11 +90,11 @@ PHP,
     'vendor/probe/x.css' => "/* vendor css */\n",
 ];
 
-$config_append = <<<'PHP'
-
-define('STATELESS_ROUTES', ['probe_api', 'probe_hybrid/feed', 'feeds/*']);
-define('INTERCEPTORS', ['probe_guard' => 'check']);
-PHP;
+$config_lists = "\ndefine('STATELESS_ROUTES', ['probe_api', 'probe_hybrid/feed', 'feeds/*']);\n";
+$rounds = [
+    'with INTERCEPTORS' => $config_lists . "define('INTERCEPTORS', ['probe_guard' => 'check']);\n",
+    'without INTERCEPTORS' => $config_lists,
+];
 
 $routes = <<<'PHP'
 <?php
@@ -122,6 +129,22 @@ $cases = [
     ['module asset', '/probe_api_module/css/x.css', false],
     ['module asset, logged in', '/probe_api_module/css/x.css', true],
     ['vendor asset', '/vendor/probe/x.css', false],
+    ['protected asset', '/probe_state_module/css/x.css', false],
+    ['protected asset, logged in', '/probe_state_module/css/x.css', true],
+];
+
+// Behaviour the working tree must show: [round, case label, text the summary must start with]
+$required = [
+    // An interceptor can still authenticate a logged-in user's asset request
+    ['with INTERCEPTORS', 'protected asset, logged in', '200 cookie=no guard=[session uid=42]'],
+    ['with INTERCEPTORS', 'protected asset', '403'],
+    // Without interceptors, assets start no session
+    ['without INTERCEPTORS', 'module asset', '200 cookie=no guard=[-]'],
+    ['without INTERCEPTORS', 'vendor asset', '200 cookie=no guard=[-]'],
+    ['without INTERCEPTORS', 'protected asset, logged in', '200 cookie=no guard=[-]'],
+    // Listed routes start no session
+    ['with INTERCEPTORS', 'listed module', '200 cookie=no guard=[none uid=-]'],
+    ['without INTERCEPTORS', 'listed module', '200 cookie=no guard=[-]'],
 ];
 
 require __DIR__ . '/smoke_support.php';
@@ -146,51 +169,70 @@ function smoke_summary(array $r): string {
 }
 
 $tmp = sys_get_temp_dir() . '/trongate_smoke_' . bin2hex(random_bytes(6));
-$base_dir = $tmp . '/base';
-$head_dir = $tmp . '/head';
 $servers = [];
 $errors = 0;
+$failures = 0;
 
 try {
-    // Base: the whole app at base_ref, then this tree's modules/public so only engine/config differ
-    mkdir($base_dir, 0700, true);
+    // Base: base_ref's engine and config; this tree's modules and public, so only engine/config differ
+    $base_src = $tmp . '/base_src';
+    mkdir($base_src, 0700, true);
     $tar = $tmp . '/base.tar';
     exec('git -C ' . escapeshellarg($root) . ' archive -o ' . escapeshellarg($tar) . ' ' . escapeshellarg($base_ref) . ' engine config', $out, $rc);
     if ($rc !== 0) {
         throw new RuntimeException("git archive {$base_ref} failed");
     }
-    exec('tar -xf ' . escapeshellarg($tar) . ' -C ' . escapeshellarg($base_dir), $out, $rc);
+    exec('tar -xf ' . escapeshellarg($tar) . ' -C ' . escapeshellarg($base_src), $out, $rc);
     foreach (['modules', 'public'] as $d) {
-        smoke_copy($root . '/' . $d, $base_dir . '/' . $d);
-    }
-    // Head: this working tree
-    foreach (['config', 'engine', 'modules', 'public'] as $d) {
-        smoke_copy($root . '/' . $d, $head_dir . '/' . $d);
+        smoke_copy($root . '/' . $d, $base_src . '/' . $d);
     }
 
-    $servers['base'] = smoke_start($base_dir, $fixtures, $config_append, $routes);
-    $servers['head'] = smoke_start($head_dir, $fixtures, $config_append, $routes);
-
-    // Log in once on each variant to get a session cookie
-    $cookies = [];
-    foreach ($servers as $name => [, $port]) {
-        $cookies[$name] = smoke_get($port, '/probe_state/login')['set_cookie'];
-    }
-
-    printf("%-32s | %-50s | %s\n", 'case', $base_ref, 'working tree');
-    echo str_repeat('-', 140), "\n";
-    foreach ($cases as [$label, $path, $with_cookie]) {
-        $line = [];
-        foreach ($servers as $name => [, $port]) {
-            $res = smoke_get($port, $path, $with_cookie ? $cookies[$name] : null);
-            $line[$name] = smoke_summary($res);
-            if (str_contains($line[$name], 'PHP-ERROR')) {
-                $errors++;
-            }
+    $round_no = 0;
+    foreach ($rounds as $round => $config_append) {
+        $round_no++;
+        $round_servers = [];
+        $base_dir = "{$tmp}/base{$round_no}";
+        $head_dir = "{$tmp}/head{$round_no}";
+        smoke_copy($base_src, $base_dir);
+        foreach (['config', 'engine', 'modules', 'public'] as $d) {
+            smoke_copy($root . '/' . $d, $head_dir . '/' . $d);
         }
-        printf("%s %-30s | %-50s | %s\n", $line['base'] === $line['head'] ? ' ' : '*', $label, $line['base'], $line['head']);
+        $servers[] = $round_servers['base'] = smoke_start($base_dir, $fixtures, $config_append, $routes);
+        $servers[] = $round_servers['head'] = smoke_start($head_dir, $fixtures, $config_append, $routes);
+
+        // Log in once on each variant to get a session cookie
+        $cookies = [];
+        foreach ($round_servers as $name => [, $port]) {
+            $cookies[$name] = smoke_get($port, '/probe_state/login')['set_cookie'];
+        }
+
+        echo "\n== {$round}\n";
+        printf("  %-30s | %-50s | %s\n", 'case', $base_ref, 'working tree');
+        echo str_repeat('-', 140), "\n";
+        foreach ($cases as [$label, $path, $with_cookie]) {
+            $line = [];
+            foreach ($round_servers as $name => [, $port]) {
+                $res = smoke_get($port, $path, $with_cookie ? $cookies[$name] : null);
+                $line[$name] = smoke_summary($res);
+                if (str_contains($line[$name], 'PHP-ERROR')) {
+                    $errors++;
+                }
+            }
+            $mark = $line['base'] === $line['head'] ? ' ' : '*';
+            foreach ($required as [$req_round, $req_label, $req_text]) {
+                if ($req_round === $round && $req_label === $label && !str_starts_with($line['head'], $req_text)) {
+                    $failures++;
+                    $mark = '✗';
+                    $line['head'] .= "   (required: {$req_text}…)";
+                }
+            }
+            printf("%s %-30s | %-50s | %s\n", $mark, $label, $line['base'], $line['head']);
+        }
     }
-    echo "\n* = differs. ", $errors ? "{$errors} PHP error(s).\n" : "No PHP errors.\n";
+
+    echo "\n* = differs from {$base_ref}, ✗ = required behaviour missing.\n";
+    echo $errors ? "{$errors} PHP error(s).\n" : "No PHP errors.\n";
+    echo $failures ? "{$failures} required behaviour(s) missing.\n" : "All required behaviours present.\n";
 } finally {
     foreach ($servers as $server) {
         smoke_stop($server);
@@ -198,4 +240,4 @@ try {
     smoke_remove($tmp);
 }
 
-exit($errors ? 1 : 0);
+exit($errors || $failures ? 1 : 0);
