@@ -126,85 +126,13 @@ $data = get_segments();
 define('SEGMENTS', $data['segments']);
 define('ASSUMED_URL', $data['assumed_url']);
 
-/**
- * Decide whether this request runs without a session.
- *
- * Asset requests (vendor and module assets) run without one unless
- * INTERCEPTORS are configured, since an interceptor may check the session
- * before serving a protected asset. Other requests are checked against the
- * STATELESS_ROUTES config list, matching both the requested path and the
- * routed module/method path (after custom routing), without the query string.
- * An entry matches that path and everything below it, so 'chirps' covers every
- * method on the chirps module and 'reports/feed' covers that one method.
- * '*' matches any characters, including '/', so 'api/*' covers everything
- * under api/. A requested-path entry applies to whatever that URL routes to.
- *
- * @return bool True if no session should be started.
- */
-function is_stateless_request(): bool {
-    $url_path = parse_url(ASSUMED_URL, PHP_URL_PATH) ?: '';
-    $is_asset = strpos($url_path, '/vendor/') !== false
-        || strpos($url_path, MODULE_ASSETS_TRIGGER) !== false;
-
-    if ($is_asset) {
-        // A malformed INTERCEPTORS value counts as configured: keep the session.
-        $has_interceptors = defined('INTERCEPTORS')
-            && (!is_array(INTERCEPTORS) || INTERCEPTORS !== []);
-        return !$has_interceptors;
-    }
-
-    if (!defined('STATELESS_ROUTES') || !is_array(STATELESS_ROUTES) || STATELESS_ROUTES === []) {
-        return false;
-    }
-
-    // Requested path, relative to BASE_URL
-    $request_path = trim(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '', '/');
-    $base_path = trim(parse_url(BASE_URL, PHP_URL_PATH) ?: '', '/');
-    if ($base_path !== '' && strpos($request_path, $base_path) === 0) {
-        $rest = substr($request_path, strlen($base_path));
-        if ($rest === '' || $rest[0] === '/') {
-            $request_path = trim($rest, '/');
-        }
-    }
-
-    // Routed path, as Core will resolve it
-    $segments = array_slice(SEGMENTS, 1);
-    $last = count($segments) - 1;
-    if ($last >= 0) {
-        $segments[$last] = explode('?', $segments[$last])[0];
-    }
-    $segments[0] = ($segments[0] ?? '') !== '' ? $segments[0] : DEFAULT_MODULE;
-    $segments[1] = ($segments[1] ?? '') !== '' ? $segments[1] : DEFAULT_METHOD;
-    $routed_path = implode('/', $segments);
-
-    $paths = [strtolower($request_path), strtolower(rtrim($routed_path, '/'))];
-
-    foreach (STATELESS_ROUTES as $route) {
-        if (!is_string($route)) {
-            continue;
-        }
-        $route = strtolower(trim($route, '/'));
-        if ($route === '') {
-            continue;
-        }
-
-        if (strpos($route, '*') !== false) {
-            $regex = '#^' . str_replace('\\*', '.*', preg_quote($route, '#')) . '$#';
-        } else {
-            $regex = '#^' . preg_quote($route, '#') . '(/.*)?$#';
-        }
-
-        foreach ($paths as $path) {
-            if (preg_match($regex, $path)) {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-if (!is_stateless_request()) {
+// Session policy: no session for STATELESS_ROUTES or for static assets.
+$sessions_off = defined('STATELESS_ROUTES') && is_array(STATELESS_ROUTES) ? STATELESS_ROUTES : [];
+$session_module = strtolower(explode('?', SEGMENTS[1] ?? DEFAULT_MODULE)[0]);
+$session_route = $session_module . '/' . strtolower(explode('?', SEGMENTS[2] ?? DEFAULT_METHOD)[0]);
+$is_asset = strpos(ASSUMED_URL, '/vendor/') !== false || strpos(ASSUMED_URL, MODULE_ASSETS_TRIGGER) !== false;
+$is_off = $is_asset || in_array($session_module, $sessions_off, true) || in_array($session_route, $sessions_off, true);
+if ($is_off === false) {
     session_start();
 }
 
