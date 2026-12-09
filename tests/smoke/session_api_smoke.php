@@ -123,7 +123,7 @@ $routes = "<?php\ndefine('CUSTOM_ROUTES', []);\n";
 $chains = [
     'lazy start' => ['/lazy/idle', '/lazy/read', '/lazy/regen_cold'],
     'data methods' => ['/lazy/data'],
-    'interceptor on an asset request sees the session (INTERCEPTORS configured)' => ['/lazy_module/css/site.css'],
+    'interceptor on an asset request starts the session through the API' => ['/lazy_module/css/site.css'],
     'flash survives exactly one more request' => ['/lazy/flash_set', '/lazy/flash_read', '/lazy/flash_read'],
     'legacy flashdata is independent' => ['/lazy/legacy_set', '/lazy/legacy_again', '/lazy/legacy_show', '/lazy/legacy_show'],
     'regenerate() keeps data, changes the ID' => ['/lazy/remember', '/lazy/regen', '/lazy/whoami'],
@@ -139,8 +139,8 @@ $expected = <<<'TXT'
 /lazy/regen_cold => 200 cookie=same guard=- regenerated=false
 -- data methods
 /lazy/data => 200 cookie=new guard=- get(a)=1 get(nope)='dflt' get(n)=NULL has(n)=true has(nope)=false raw(a)=1 forgot(a)=true pull(p)='once' has(p)=false all=["n","direct"]
--- interceptor on an asset request sees the session (INTERCEPTORS configured)
-/lazy_module/css/site.css => 200 cookie=new guard=before=ACTIVE after=ACTIVE /* lazy css */
+-- interceptor on an asset request starts the session through the API
+/lazy_module/css/site.css => 200 cookie=new guard=before=NONE after=ACTIVE /* lazy css */
 -- flash survives exactly one more request
 /lazy/flash_set => 200 cookie=new guard=- get_flash=saved get=plain
 /lazy/flash_read => 200 cookie=same guard=- get_flash=saved get=plain
