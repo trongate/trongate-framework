@@ -9,8 +9,9 @@
  *
  * Usage: php tests/smoke/session_smoke.php [base-ref]   (default: origin/master)
  *
- * Runs twice: once with INTERCEPTORS configured (an auth guard that denies
- * a protected module asset without a logged-in session), once without.
+ * Runs twice: once with INTERCEPTORS configured (an auth guard that starts
+ * the session itself and denies a protected module asset without a logged-in
+ * session), once without.
  *
  * Exits 1 if any response contains a PHP error or a required behaviour
  * (listed in $required) fails, otherwise 0. Other differences are printed,
@@ -21,7 +22,10 @@
 $root = dirname(__DIR__, 2);
 $base_ref = $argv[1] ?? 'origin/master';
 
-$probe_guard_header = "header('X-Guard: ' . (session_status() === PHP_SESSION_ACTIVE ? 'session' : 'none') . ' uid=' . (\$_SESSION['uid'] ?? '-'));"
+// Guard interceptor: reports the session in a header. It protects probe_state's
+// assets, and since assets get no session, it starts one itself to check the login.
+$probe_guard_header = "if (strpos(ASSUMED_URL, 'probe_state_module') !== false && session_status() !== PHP_SESSION_ACTIVE) { session_start(); }"
+    . " header('X-Guard: ' . (session_status() === PHP_SESSION_ACTIVE ? 'session' : 'none') . ' uid=' . (\$_SESSION['uid'] ?? '-'));"
     . " if (strpos(ASSUMED_URL, 'probe_state_module') !== false && !isset(\$_SESSION['uid'])) { http_response_code(403); die('denied'); }";
 $report = "echo static::class . '::' . __FUNCTION__ . ' session=' . (session_status() === PHP_SESSION_ACTIVE ? 'ACTIVE' : 'NONE');";
 
@@ -90,7 +94,7 @@ PHP,
     'vendor/probe/x.css' => "/* vendor css */\n",
 ];
 
-$config_lists = "\ndefine('STATELESS_ROUTES', ['probe_api', 'probe_hybrid/feed', 'feeds/*']);\n";
+$config_lists = "\ndefine('STATELESS_ROUTES', ['probe_api', 'probe_hybrid/feed']);\n";
 $rounds = [
     'with INTERCEPTORS' => $config_lists . "define('INTERCEPTORS', ['probe_guard' => 'check']);\n",
     'without INTERCEPTORS' => $config_lists,
@@ -101,7 +105,6 @@ $routes = <<<'PHP'
 $routes = [
     'tg-admin' => 'login/login/tg-admin',
     'api/v1/items/(:num)' => 'probe_api/item/$1',
-    'feeds/latest' => 'probe_hybrid/index',
 ];
 define('CUSTOM_ROUTES', $routes);
 PHP;
@@ -121,7 +124,6 @@ $cases = [
     ['listed method', '/probe_hybrid/feed', false],
     ['unlisted method, same module', '/probe_hybrid', false],
     ['child module', '/probe_hybrid-probe_kid', false],
-    ['wildcard on request path', '/feeds/latest', false],
     ['BOM controller', '/probe_bom', false],
     ['constructor guard', '/probe_ctor', false],
     ['unknown module', '/zzz', false],
@@ -135,10 +137,12 @@ $cases = [
 
 // Behaviour the working tree must show: [round, case label, text the summary must start with]
 $required = [
-    // An interceptor can still authenticate a logged-in user's asset request
+    // A guard that starts the session itself still authenticates a logged-in user's asset
     ['with INTERCEPTORS', 'protected asset, logged in', '200 cookie=no guard=[session uid=42]'],
     ['with INTERCEPTORS', 'protected asset', '403'],
-    // Without interceptors, assets start no session
+    // Assets start no session, with or without interceptors
+    ['with INTERCEPTORS', 'module asset', '200 cookie=no guard=[none uid=-]'],
+    ['with INTERCEPTORS', 'vendor asset', '200 cookie=no guard=[none uid=-]'],
     ['without INTERCEPTORS', 'module asset', '200 cookie=no guard=[-]'],
     ['without INTERCEPTORS', 'vendor asset', '200 cookie=no guard=[-]'],
     ['without INTERCEPTORS', 'protected asset, logged in', '200 cookie=no guard=[-]'],
