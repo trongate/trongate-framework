@@ -1827,8 +1827,7 @@ let trongateMXOpeningModal = false;
 
             if (element) {
                 // Simulate a click on the matching element
-                const clickEvent = new Event('click');
-                element.dispatchEvent(clickEvent);
+                element.click();
             } else {
                 // If no matching element is found, reload the page
                 window.location.reload();
