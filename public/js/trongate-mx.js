@@ -1822,13 +1822,23 @@ let trongateMXOpeningModal = false;
             }
         },
         handlePopState(event) {
-            const currentPath = window.location.pathname;
-            const element = document.querySelector(`[mx-get^="${currentPath}"]`);
+            const currentUrl = window.location.pathname + window.location.search;
+            const element = Array.from(document.querySelectorAll('[mx-get]')).find(candidate => {
+                const requestUrl = Utils.getRequestUrl(candidate);
+                if (!requestUrl) {
+                    return false;
+                }
+                try {
+                    const url = new URL(requestUrl, window.location.href);
+                    return url.pathname + url.search === currentUrl;
+                } catch (error) {
+                    return false;
+                }
+            });
 
             if (element) {
                 // Simulate a click on the matching element
-                const clickEvent = new Event('click');
-                element.dispatchEvent(clickEvent);
+                element.click();
             } else {
                 // If no matching element is found, reload the page
                 window.location.reload();
